@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { MotionConfig, motion, AnimatePresence, useScroll, useSpring } from "framer-motion";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import { Sun, Moon, Copy, Check, Menu, X, ArrowUpRight, Terminal } from "lucide-react";
+import { Sun, Moon, Copy, Check, Menu, X, Terminal } from "lucide-react";
 import { COPY, LOCALE_LABELS, type Locale } from "@/lib/i18n";
 import { ImagerMark } from "./ImagerMark";
 import { Preloader } from "./Preloader";
@@ -25,6 +25,8 @@ const EASE = [0.22, 1, 0.36, 1] as const;
 const LOCALES: Locale[] = ["en", "id", "ja"];
 const INSTALL_CMD = "curl -fsSL https://imager.josumaru.dev/install | sh";
 const WATCH_CMD = "curl -fsSL https://imager.josumaru.dev/install | sh -s -- --watch";
+const DOWNLOAD_CMD = "curl -fsSL https://imager.josumaru.dev/download -o imager-linux-x86_64.tar.gz";
+const UNINSTALL_CMD = "curl -fsSL https://imager.josumaru.dev/uninstall | sh";
 const SOURCE_CMD = "git clone https://github.com/josumaru/imager && cd imager && ./scripts/verify-imager.sh";
 
 type InstallTab = "curl" | "watch" | "manual";
@@ -76,6 +78,7 @@ export function LandingClient() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [heroCopied, setHeroCopied] = useState(false);
   const [tabCopied, setTabCopied] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [installTab, setInstallTab] = useState<InstallTab>("curl");
   const [ready, setReady] = useState(false);
   const [lifted, setLifted] = useState(false);
@@ -406,7 +409,7 @@ export function LandingClient() {
     [theme],
   );
 
-  const copyText = async (text: string, which: "hero" | "tab") => {
+  const copyText = async (text: string, which: string) => {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -422,9 +425,12 @@ export function LandingClient() {
     if (which === "hero") {
       setHeroCopied(true);
       window.setTimeout(() => setHeroCopied(false), 1800);
-    } else {
+    } else if (which === "tab") {
       setTabCopied(true);
       window.setTimeout(() => setTabCopied(false), 1800);
+    } else {
+      setCopiedCmd(which);
+      window.setTimeout(() => setCopiedCmd((prev) => (prev === which ? null : prev)), 1800);
     }
   };
 
@@ -1175,16 +1181,38 @@ export function LandingClient() {
                 {copy.installSection.requirementsBody}
               </p>
 
-              <div className="mt-7 flex flex-wrap gap-6 border-t border-[#111210]/15 pt-5 font-mono-tech text-[13px] font-semibold">
-                <a href="/install" className="inline-flex items-center gap-1 hover:opacity-70">
-                  /install <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-                </a>
-                <a href="/download" className="inline-flex items-center gap-1 hover:opacity-70">
-                  {copy.installSection.downloadLink} <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-                </a>
-                <a href="/uninstall" className="inline-flex items-center gap-1 opacity-75 hover:opacity-100">
-                  {copy.installSection.uninstallLink} <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
-                </a>
+              <div className="mt-7 flex flex-wrap gap-3 border-t border-[#111210]/15 pt-5 font-mono-tech text-[12px] font-semibold">
+                {[
+                  { key: "install", label: "/install", cmd: INSTALL_CMD, muted: false },
+                  { key: "download", label: copy.installSection.downloadLink, cmd: DOWNLOAD_CMD, muted: false },
+                  { key: "uninstall", label: copy.installSection.uninstallLink, cmd: UNINSTALL_CMD, muted: true },
+                ].map((item) => {
+                  const isCopied = copiedCmd === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => copyText(item.cmd, item.key)}
+                      title={item.cmd}
+                      aria-label={`${copy.installSection.copy}: ${item.cmd}`}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#111210]/20 bg-[#111210]/[0.06] px-3.5 py-1.5 transition-colors hover:bg-[#111210] hover:text-[#d4f458] ${
+                        item.muted && !isCopied ? "opacity-80 hover:opacity-100" : ""
+                      }`}
+                    >
+                      {isCopied ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
+                          <span>{copy.installSection.copied}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" strokeWidth={1.8} />
+                          <span>{item.label}</span>
+                        </>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </section>
@@ -1222,16 +1250,36 @@ export function LandingClient() {
               </span>
             </div>
 
-            <div className="flex items-center gap-6 font-mono-tech text-[12px]" style={{ color: "var(--ink-2)" }}>
-              <a href="/install" className="hover:opacity-60">
-                {copy.footer.links.install}
-              </a>
-              <a href="/download" className="hover:opacity-60">
-                {copy.footer.links.download}
-              </a>
-              <a href="/uninstall" className="hover:opacity-60">
-                {copy.footer.links.uninstall}
-              </a>
+            <div className="flex flex-wrap items-center gap-5 font-mono-tech text-[12px]" style={{ color: "var(--ink-2)" }}>
+              {[
+                { key: "footer-install", label: copy.footer.links.install, cmd: INSTALL_CMD },
+                { key: "footer-download", label: copy.footer.links.download, cmd: DOWNLOAD_CMD },
+                { key: "footer-uninstall", label: copy.footer.links.uninstall, cmd: UNINSTALL_CMD },
+              ].map((item) => {
+                const isCopied = copiedCmd === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => copyText(item.cmd, item.key)}
+                    title={item.cmd}
+                    aria-label={`${copy.installSection.copy}: ${item.cmd}`}
+                    className="inline-flex cursor-pointer items-center gap-1.5 transition-opacity hover:opacity-60"
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="h-3 w-3" strokeWidth={2.2} />
+                        <span>{copy.installSection.copied}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" strokeWidth={1.8} />
+                        <span>{item.label}</span>
+                      </>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </footer>
