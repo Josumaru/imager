@@ -12,7 +12,7 @@ export function GET(request: Request) {
   const script = `#!/bin/sh
 # Imager — Universal Linux App Manager Installer
 # Usage: curl -fsSL ${origin}/install | sh
-# Flags: --watch (enable zero-idle systemd --user Auto-Watch)
+# Flags: --no-watch (skip enabling zero-idle systemd --user Auto-Watch)
 #        --no-completions (skip installing bash/zsh/fish autocomplete)
 set -eu
 
@@ -22,7 +22,8 @@ INSTALL_LIB_DIR="\${IMAGER_LIB_DIR:-$HOME/.local/lib/imager}"
 DATA_HOME="\${XDG_DATA_HOME:-$HOME/.local/share}"
 CONFIG_HOME="\${XDG_CONFIG_HOME:-$HOME/.config}"
 BIN_PATH="$INSTALL_BIN_DIR/imager"
-ENABLE_WATCH=0
+ENABLE_WATCH=1
+WATCH_ENABLED=0
 INSTALL_COMPLETIONS=1
 
 # 256-color electric lime palette (auto-disabled for NO_COLOR or non-TTY)
@@ -58,14 +59,16 @@ err()  { printf '\\n  %b✗ error:%b %s\\n\\n' "$C_RED" "$C_RST" "$1" >&2; exit 
 for arg in "$@"; do
   case "$arg" in
     --watch) ENABLE_WATCH=1 ;;
+    --no-watch) ENABLE_WATCH=0 ;;
     --no-completions) INSTALL_COMPLETIONS=0 ;;
     -h|--help)
       banner
       printf '  %bUSAGE%b\\n' "$C_LIME_B" "$C_RST"
       printf '    curl -fsSL %s/install | sh\\n' "$ORIGIN"
-      printf '    curl -fsSL %s/install | sh -s -- --watch\\n\\n' "$ORIGIN"
+      printf '    curl -fsSL %s/install | sh -s -- --no-watch\\n\\n' "$ORIGIN"
       printf '  %bOPTIONS%b\\n' "$C_LIME_B" "$C_RST"
-      printf '    %b--watch%b            Enable zero-idle systemd --user Auto-Watch\\n' "$C_BLUE" "$C_RST"
+      printf '    %b--no-watch%b         Skip enabling zero-idle systemd --user Auto-Watch\\n' "$C_BLUE" "$C_RST"
+      printf '    %b--watch%b            Enable Auto-Watch (default, kept for compatibility)\\n' "$C_BLUE" "$C_RST"
       printf '    %b--no-completions%b   Skip bash/zsh/fish Tab-autocomplete install\\n' "$C_BLUE" "$C_RST"
       printf '    %b-h, --help%b         Show this help\\n\\n' "$C_BLUE" "$C_RST"
       exit 0
@@ -209,7 +212,7 @@ case "$MAGIC" in
     ;;
 esac
 
-# Step 4: Integrate with desktop launcher & optional Auto-Watch
+# Step 4: Integrate with desktop launcher & Auto-Watch
 step "4/4" "Integrating with desktop"
 if "$BIN_PATH" register-self >/dev/null 2>&1; then
   ok "Launcher entry registered (Open With -> Imager)"
@@ -219,6 +222,7 @@ fi
 
 if [ "$ENABLE_WATCH" = "1" ]; then
   if "$BIN_PATH" enable-watch >/dev/null 2>&1; then
+    WATCH_ENABLED=1
     ok "Zero-idle Auto-Watch enabled (systemd --user imager-watch.path)"
   else
     warn "Skipped Auto-Watch (systemd --user not active)"
@@ -235,7 +239,11 @@ printf '  %b╰─────────────────────�
 printf '  %bNEXT STEPS%b\\n' "$C_BOLD" "$C_RST"
 printf '    %bimager%b                  Open the GUI app manager\\n' "$C_BLUE" "$C_RST"
 printf '    %bimager add <file>%b       Install .AppImage, .deb, .tar.*, or .zip\\n' "$C_BLUE" "$C_RST"
-printf '    %bimager enable-watch%b     Auto-install drops in ~/Applications\\n' "$C_BLUE" "$C_RST"
+if [ "$WATCH_ENABLED" = "1" ]; then
+  printf '    %bimager watch-status%b     Check Auto-Watch status (active)\\n' "$C_BLUE" "$C_RST"
+else
+  printf '    %bimager enable-watch%b     Auto-install drops in ~/Applications\\n' "$C_BLUE" "$C_RST"
+fi
 printf '    %bimager --help%b           Show colored CLI help\\n' "$C_BLUE" "$C_RST"
 
 case ":$PATH:" in
