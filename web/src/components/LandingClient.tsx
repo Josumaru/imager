@@ -771,7 +771,7 @@ export function LandingClient() {
           <div className="kinetic-ribbon my-6 overflow-hidden py-4">
             <div
               className="-mx-6 -rotate-1 border-y py-3.5 rule"
-              style={{ backgroundColor: "var(--ink)", color: "var(--bg)" }}
+              style={{ backgroundColor: "var(--ribbon-bg)", color: "var(--ribbon-ink)" }}
             >
               <div className="kinetic-ribbon-track flex w-max items-center gap-8 whitespace-nowrap font-mono-tech text-[13px] font-bold tracking-[0.02em]">
                 {[...RIBBON_ITEMS, ...RIBBON_ITEMS].map((item, idx) => (

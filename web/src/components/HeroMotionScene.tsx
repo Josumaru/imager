@@ -88,10 +88,11 @@ export function HeroMotionScene() {
 
   return (
     <div
-      className="relative overflow-hidden rounded-[22px] bg-[#FBFBF8] p-5 text-[#111210] sm:rounded-[26px] sm:p-8 lg:p-10"
+      className="relative overflow-hidden rounded-[22px] p-5 text-[var(--hero-ink)] sm:rounded-[26px] sm:p-8 lg:p-10"
       style={{
+        backgroundColor: "var(--hero-bg)",
         backgroundImage:
-          "radial-gradient(rgba(17,18,16,0.085) 1px, transparent 1px)",
+          "radial-gradient(var(--hero-dot) 1px, transparent 1px)",
         backgroundSize: "24px 24px",
       }}
     >
@@ -101,7 +102,7 @@ export function HeroMotionScene() {
           <span className="h-2.5 w-2.5 rounded-full bg-[#FF6B35]" />
           <span className="h-2.5 w-2.5 rounded-full bg-[#D4F458]" />
           <span className="h-2.5 w-2.5 rounded-full bg-[#2D6BFF]" />
-          <span className="ml-2 font-mono-tech text-[11px] font-medium text-[#777970]">
+          <span className="ml-2 font-mono-tech text-[11px] font-medium text-[var(--hero-muted)]">
             live-pipeline.imager
           </span>
         </div>
@@ -109,7 +110,7 @@ export function HeroMotionScene() {
         <button
           type="button"
           onClick={() => setAutoPlay((v) => !v)}
-          className="cursor-pointer rounded-full border border-[#111210]/12 bg-white px-3 py-1 font-mono-tech text-[11px] font-semibold text-[#111210] transition-colors hover:bg-[#111210] hover:text-[#d4f458]"
+          className="hero-toggle cursor-pointer rounded-full border px-3 py-1 font-mono-tech text-[11px] font-semibold transition-colors"
         >
           {autoPlay ? "● Auto loop" : "○ Paused"}
         </button>
@@ -119,7 +120,7 @@ export function HeroMotionScene() {
       <div className="relative grid grid-cols-1 items-center gap-5 lg:grid-cols-12 lg:gap-4">
         {/* LEFT: ~/Downloads package selector pills */}
         <div className="relative z-10 flex flex-col gap-2.5 lg:col-span-4">
-          <div className="mb-1 flex items-center justify-between font-mono-tech text-[11px] font-semibold text-[#777970]">
+          <div className="mb-1 flex items-center justify-between font-mono-tech text-[11px] font-semibold text-[var(--hero-muted)]">
             <span>~/Downloads</span>
             <span>click to drop</span>
           </div>
@@ -138,12 +139,12 @@ export function HeroMotionScene() {
                 whileTap={{ scale: 0.98 }}
                 className="relative flex cursor-pointer items-center justify-between overflow-hidden rounded-[16px] border px-3.5 py-3 text-left transition-shadow"
                 style={{
-                  backgroundColor: isActive ? pkg.color : "#ffffff",
-                  color: isActive ? pkg.ink : "#111210",
-                  borderColor: isActive ? "#111210" : "rgba(17,18,16,0.1)",
+                  backgroundColor: isActive ? pkg.color : "var(--hero-raised)",
+                  color: isActive ? pkg.ink : "var(--hero-ink)",
+                  borderColor: isActive ? "var(--hero-ink)" : "var(--hero-border)",
                   boxShadow: isActive
-                    ? "0 10px 24px -10px rgba(17,18,16,0.28)"
-                    : "0 2px 6px rgba(17,18,16,0.03)",
+                    ? "0 10px 24px -10px var(--hero-shadow)"
+                    : "0 2px 6px var(--hero-shadow)",
                 }}
               >
                 <div className="flex min-w-0 items-center gap-2.5">
@@ -185,16 +186,14 @@ export function HeroMotionScene() {
           >
             <path
               d="M 4 24 H 112"
-              stroke="#111210"
-              strokeOpacity="0.24"
+              stroke="var(--hero-line)"
               strokeWidth="2"
               strokeDasharray="6 6"
               className="dash-flow"
             />
             <path
               d="M 208 24 H 316"
-              stroke="#111210"
-              strokeOpacity="0.24"
+              stroke="var(--hero-line)"
               strokeWidth="2"
               strokeDasharray="6 6"
               className="dash-flow"
@@ -212,7 +211,7 @@ export function HeroMotionScene() {
                   : { y: 12, x: 0, scale: 0.55, rotate: 0, opacity: 0 }
               }
               transition={{ duration: 0.55, ease: EASE }}
-              className="pointer-events-none absolute top-3 z-20 rounded-[12px] border-2 border-[#111210] px-3 py-1.5 font-mono-tech text-[11px] font-bold shadow-md"
+              className="pointer-events-none absolute top-3 z-20 rounded-[12px] border-2 border-[var(--hero-ink)] px-3 py-1.5 font-mono-tech text-[11px] font-bold shadow-md"
               style={{ backgroundColor: current.color, color: current.ink }}
             >
               {current.ext}
@@ -240,10 +239,16 @@ export function HeroMotionScene() {
                 style={{ borderColor: current.color }}
               />
             )}
-            <div className="rounded-[24px] bg-white p-2 shadow-[0_18px_40px_-14px_rgba(17,18,16,0.22)] ring-1 ring-[#111210]/10">
+            <div
+              className="rounded-[24px] p-2 shadow-[0_18px_40px_-14px_var(--hero-shadow)] ring-1 ring-[var(--hero-border)]"
+              style={{ backgroundColor: "var(--hero-raised)" }}
+            >
               <ImagerMark size={68} animated />
             </div>
-            <div className="mt-3 flex items-center gap-2 rounded-full bg-[#111210] px-3.5 py-1.5 font-mono-tech text-[11px] font-semibold text-[#f4f4ee]">
+            <div
+              className="mt-3 flex items-center gap-2 rounded-full px-3.5 py-1.5 font-mono-tech text-[11px] font-semibold"
+              style={{ backgroundColor: "var(--hero-deep)", color: "var(--hero-deep-ink)" }}
+            >
               <span
                 className="h-2 w-2 rounded-full"
                 style={{
@@ -268,9 +273,9 @@ export function HeroMotionScene() {
 
         {/* RIGHT: Live Wired Outputs (Folder, PATH, Launcher Icon) */}
         <div className="relative z-10 flex flex-col gap-2.5 lg:col-span-4">
-          <div className="mb-1 flex items-center justify-between font-mono-tech text-[11px] font-semibold text-[#777970]">
+          <div className="mb-1 flex items-center justify-between font-mono-tech text-[11px] font-semibold text-[var(--hero-muted)]">
             <span>Result</span>
-            <span className="text-[#257a4a]">
+            <span className="text-[var(--ok)]">
               {phase === "done" ? "3/3 wired" : "syncing…"}
             </span>
           </div>
@@ -308,26 +313,30 @@ export function HeroMotionScene() {
                   scale: out.active ? 1 : 0.985,
                 }}
                 transition={{ duration: 0.32, delay: i * 0.05, ease: EASE }}
-                className="flex items-center justify-between rounded-[16px] border border-[#111210]/10 bg-white px-3.5 py-3 shadow-[0_2px_10px_rgba(17,18,16,0.03)]"
+                className="flex items-center justify-between rounded-[16px] border px-3.5 py-3 shadow-[0_2px_10px_var(--hero-shadow)]"
+                style={{
+                  backgroundColor: "var(--hero-raised)",
+                  borderColor: "var(--hero-border)",
+                }}
               >
                 <div className="flex min-w-0 items-center gap-3">
                   <span
                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px]"
                     style={{
-                      backgroundColor: out.active ? out.chip : "#f2f2ec",
+                      backgroundColor: out.active ? out.chip : "var(--hero-soft)",
                       color:
                         out.active && (out.chip === "#2D6BFF" || out.chip === "#111210")
                           ? "#ffffff"
-                          : "#111210",
+                          : "var(--hero-ink)",
                     }}
                   >
                     <Icon className="h-4 w-4" strokeWidth={2} />
                   </span>
                   <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-[#777970]">
+                    <div className="text-[11px] font-semibold text-[var(--hero-muted)]">
                       {out.label}
                     </div>
-                    <div className="truncate font-mono-tech text-[12px] font-bold text-[#111210]">
+                    <div className="truncate font-mono-tech text-[12px] font-bold text-[var(--hero-ink)]">
                       {out.val}
                     </div>
                   </div>
@@ -337,7 +346,7 @@ export function HeroMotionScene() {
                     initial={{ scale: 0 }}
                     animate={{ scale: 1 }}
                     transition={{ type: "spring", stiffness: 450, damping: 22 }}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#e7f4ec] text-[#257a4a]"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--ok-bg)] text-[var(--ok)]"
                   >
                     <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
                   </motion.span>
@@ -347,8 +356,11 @@ export function HeroMotionScene() {
           })}
 
           {/* Mini Launcher Dock preview */}
-          <div className="mt-1 flex items-center justify-between rounded-[16px] bg-[#111210] px-4 py-2.5 text-[#f4f4ee]">
-            <span className="font-mono-tech text-[10px] text-[#a8aa9f]">
+          <div
+            className="mt-1 flex items-center justify-between rounded-[16px] px-4 py-2.5"
+            style={{ backgroundColor: "var(--hero-deep)", color: "var(--hero-deep-ink)" }}
+          >
+            <span className="font-mono-tech text-[10px] text-[var(--hero-deep-muted)]">
               Vicinae / rofi / GNOME
             </span>
             <div className="flex items-center gap-1.5">
