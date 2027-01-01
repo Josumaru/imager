@@ -103,8 +103,9 @@ jobs:
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c imager-linux-x86_64.tar.gz.sha256)
-          tar -tzf dist/imager-linux-x86_64.tar.gz | grep -q 'imager-linux-x86_64/bin/imager$'
-          tar -tzf dist/imager-linux-x86_64.tar.gz | grep -q 'imager-linux-x86_64/lib/imager/libwgpu_native.so$'
+          contents="$(tar -tzf dist/imager-linux-x86_64.tar.gz)"
+          grep -q 'imager-linux-x86_64/bin/imager$' <<< "$contents"
+          grep -q 'imager-linux-x86_64/lib/imager/libwgpu_native.so$' <<< "$contents"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
