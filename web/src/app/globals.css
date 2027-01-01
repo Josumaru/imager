@@ -1,0 +1,191 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #fbfbf8;
+  --grid-line: rgba(17, 18, 16, 0.028);
+  --surface: #ffffff;
+  --surface-2: #f2f2ec;
+  --border: rgba(17, 18, 16, 0.1);
+  --border-strong: rgba(17, 18, 16, 0.18);
+  --ink: #111210;
+  --ink-2: #4b4d46;
+  --ink-3: #777970;
+  --primary-bg: #111210;
+  --primary-ink: #fbfbf8;
+  --accent: #2d6bff;
+  --scrollbar-thumb: rgba(17, 18, 16, 0.2);
+  --scrollbar-thumb-hover: #111210;
+  /* Loopsii-inspired geometric accent blocks */
+  --scrollbar-thumb: rgba(244, 244, 238, 0.22);
+  --scrollbar-thumb-hover: #d4f458;
+  --lime: #d4f458;
+  --lime-ink: #111210;
+  --orange: #ff6b35;
+  --blue: #2d6bff;
+  --sage: #8ec3a7;
+  --sand: #efe8dc;
+  --ok: #257a4a;
+  --ok-bg: #e7f4ec;
+  --err: #c93b3b;
+  --err-bg: #fbeaea;
+}
+
+html.dark {
+  --bg: #0f100e;
+  --grid-line: rgba(244, 244, 238, 0.03);
+  --surface: #171815;
+  --surface-2: #1f211c;
+  --border: rgba(244, 244, 238, 0.1);
+  --border-strong: rgba(244, 244, 238, 0.2);
+  --ink: #f4f4ee;
+  --ink-2: #a8aa9f;
+  --ink-3: #76786e;
+  --primary-bg: #d4f458;
+  --primary-ink: #111210;
+  --accent: #d4f458;
+  --scrollbar-thumb: rgba(244, 244, 238, 0.22);
+  --scrollbar-thumb-hover: #d4f458;
+  --lime: #d4f458;
+  --lime-ink: #111210;
+  --orange: #ff7a47;
+  --blue: #4f85ff;
+  --sage: #84b89c;
+  --sand: #24211b;
+  --ok: #79d09c;
+  --ok-bg: #14261c;
+  --err: #f07b7b;
+  --err-bg: #2a1818;
+}
+
+@theme inline {
+  --font-sans: var(--font-jakarta), "Noto Sans JP", system-ui, -apple-system, sans-serif;
+  --font-hand: var(--font-caveat), cursive;
+  --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+}
+
+html {
+  background-color: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+/* Custom sleek pill scrollbar */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 2.5px solid transparent;
+  background-clip: content-box;
+  transition: background-color 200ms ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Subtle kinetic dashed connector animation */
+@keyframes dash-flow {
+  to {
+    stroke-dashoffset: -32;
+  }
+}
+
+.dash-flow {
+  animation: dash-flow 1.4s linear infinite;
+}
+
+body {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 56px 56px;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  transition: background-color 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Circular reveal transition for theme switching via View Transitions API */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(root) {
+  z-index: 1;
+}
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.font-hand {
+  font-family: var(--font-hand);
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.rule {
+  border-color: var(--border);
+}
+
+.rule-strong {
+  border-color: var(--border-strong);
+}
+
+.pill-nav-shadow {
+  box-shadow: 0 10px 30px -14px rgba(17, 18, 16, 0.14);
+}
+
+html.dark .pill-nav-shadow {
+  box-shadow: 0 14px 36px -14px rgba(0, 0, 0, 0.65);
+}
+
+.card-lift {
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.card-lift:hover {
+  transform: translateY(-4px);
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+::selection {
+  background-color: var(--lime);
+  color: var(--lime-ink);
+}

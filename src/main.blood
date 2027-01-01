@@ -1,0 +1,209 @@
+namespace imager
+
+fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let usage = """
+imager — Universal Linux App Manager (built with Blood)
+
+Running `imager` with no arguments opens the GUI manager.
+
+Usage:
+  imager                                (open GUI manager)
+  imager gui                            (open GUI manager)
+  imager <FILE>                         (install .AppImage/.deb/.tar.*/.zip and open GUI)
+  imager add <FILE> [--overwrite]       (install app into ~/Applications + ~/.local/bin + launcher)
+  imager scan [--wait] [--notify]       (import new packages in ~/Applications)
+  imager enable-watch                   (enable zero-overhead systemd .path auto-install)
+  imager disable-watch                  (disable and remove systemd auto-watch units)
+  imager watch-status                   (show whether realtime auto-watch is active)
+  imager list [--json]                  (list installed apps)
+  imager rename <ID|NAME> <NEW_NAME>    (rename app in launcher)
+  imager set-cmd <ID|NAME> <CMD>        (update ~/.local/bin symlink name)
+  imager set-icon <ID|NAME> <ICON>      (set custom .svg/.png/.ico/.jpg icon)
+  imager remove-icon <ID|NAME>          (remove custom icon and reset to default)
+  imager uninstall <ID|NAME>            (remove app, PATH symlink, launcher entry, and icon)
+  imager register-self                  (add Imager itself to launcher & ~/.local/bin/imager)
+"""
+    std.sys.Stdio.write_out(usage)?
+}
+
+fn has_flag(args: [str], name: str) -> bool {
+    for a in args {
+        if a == name {
+            return true
+        }
+    }
+    false
+}
+
+fn run_cli(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, ui.WindowHost }
+    fails { AppError, std.sys.IoError }
+{
+    if args.is_empty() {
+        return run_manager_gui("")?
+    }
+
+    let cmd = args[0]
+    let rest = args[1..args.len()]
+
+    if cmd == "-h" || cmd == "--help" {
+        print_usage()?
+        return 0
+    }
+
+    if is_supported_path(cmd) {
+        return run_manager_gui(cmd)?
+    }
+
+    match cmd {
+        "gui" => run_manager_gui("")?
+        "add" => {
+            let target_file = ""
+            for a in rest {
+                if !a.starts_with("--") {
+                    target_file = a.clone()
+                    break
+                }
+            }
+            if target_file.is_empty() {
+                fail .Usage { msg: "add requires a file path (.AppImage, .deb, .tar.*, .zip)" }
+            }
+            let paths = user_paths()?
+            let overwrite = has_flag(rest, "--overwrite")
+            let rec = install_from_file(target_file, overwrite, paths)?
+            std.sys.Stdio.write_out("Installed ${rec.name} (${rec.source_kind}) -> ${rec.install_dir}\n")?
+            std.sys.Stdio.write_out("ID:       ${rec.id}\n")?
+            if !rec.bin_link.is_empty() {
+                std.sys.Stdio.write_out("PATH cmd: ${rec.cmd_name} (${rec.bin_link})\n")?
+            }
+            if !rec.desktop_file.is_empty() {
+                std.sys.Stdio.write_out("Launcher: ${rec.desktop_file}\n")?
+            }
+            if !rec.icon_file.is_empty() {
+                std.sys.Stdio.write_out("Icon:     ${rec.icon_file}\n")?
+            }
+            0
+        }
+        "scan" => {
+            let paths = user_paths()?
+            let wait_stable = has_flag(rest, "--wait")
+            let notify = has_flag(rest, "--notify")
+            let n = scan_applications_folder_opts(paths, wait_stable, notify)?
+            std.sys.Stdio.write_out("Imported $n app(s) from ${paths.apps_dir}\n")?
+            0
+        }
+        "enable-watch" => {
+            let paths = user_paths()?
+            let self_bin = std.sys.Process.self_path() catch { std.sys.IoError { .. } => "imager" }
+            enable_watcher(self_bin, paths)?
+            std.sys.Stdio.write_out("Enabled realtime auto-watch for ${paths.apps_dir} (systemd --user imager-watch.path)\n")?
+            0
+        }
+        "disable-watch" => {
+            let paths = user_paths()?
+            disable_watcher(paths)?
+            std.sys.Stdio.write_out("Disabled realtime auto-watch (removed imager-watch.path)\n")?
+            0
+        }
+        "watch-status" => {
+            let paths = user_paths()?
+            if is_watcher_enabled(paths) {
+                std.sys.Stdio.write_out("Auto-watch: active (imager-watch.path)\n")?
+                0
+            } else {
+                std.sys.Stdio.write_out("Auto-watch: inactive\n")?
+                1
+            }
+        }
+        "list" => {
+            let paths = user_paths()?
+            let apps = list_apps(paths)
+            if has_flag(rest, "--json") {
+                std.sys.Stdio.write_out("${std.json.encode(apps)}\n")?
+            } else if apps.is_empty() {
+                std.sys.Stdio.write_out("No apps installed in ${paths.apps_dir}.\n")?
+            } else {
+                for app in apps {
+                    let sz = if app.size_bytes > 0 { " (${format_bytes(app.size_bytes)})" } else { "" }
+                    std.sys.Stdio.write_out("- ${app.name} [${app.cmd_name}] (${app.id}, ${app.source_kind}$sz)\n")?
+                }
+            }
+            0
+        }
+        "rename" => {
+            if rest.len() < 2 {
+                fail .Usage { msg: "rename requires <ID|NAME> <NEW_NAME>" }
+            }
+            let paths = user_paths()?
+            let rec = rename_app(rest[0], rest[1], paths)?
+            std.sys.Stdio.write_out("Renamed ${rec.id} -> '${rec.name}'\n")?
+            0
+        }
+        "set-cmd" => {
+            if rest.len() < 2 {
+                fail .Usage { msg: "set-cmd requires <ID|NAME> <CMD>" }
+            }
+            let paths = user_paths()?
+            let rec = set_app_command(rest[0], rest[1], paths)?
+            std.sys.Stdio.write_out("Updated PATH command for ${rec.name} -> ${rec.cmd_name} (${rec.bin_link})\n")?
+            0
+        }
+        "set-icon" => {
+            if rest.len() < 2 {
+                fail .Usage { msg: "set-icon requires <ID|NAME> <ICON_PATH>" }
+            }
+            let paths = user_paths()?
+            let rec = set_app_icon(rest[0], rest[1], paths)?
+            std.sys.Stdio.write_out("Updated icon for ${rec.name} -> ${rec.icon_file}\n")?
+            0
+        }
+        "remove-icon" => {
+            if rest.is_empty() {
+                fail .Usage { msg: "remove-icon requires <ID|NAME>" }
+            }
+            let paths = user_paths()?
+            let rec = remove_app_icon(rest[0], paths)?
+            std.sys.Stdio.write_out("Removed icon for ${rec.name}\n")?
+            0
+        }
+        "uninstall" => {
+            if rest.is_empty() {
+                fail .Usage { msg: "uninstall requires <ID|NAME>" }
+            }
+            let paths = user_paths()?
+            let rec = uninstall_app(rest[0], paths)?
+            std.sys.Stdio.write_out("Uninstalled ${rec.name} (${rec.id})\n")?
+            0
+        }
+        "register-self" => {
+            let paths = user_paths()?
+            let self_bin = std.sys.Process.self_path() catch { std.sys.IoError { .. } => "imager" }
+            let link = register_self_desktop(self_bin, paths)?
+            if link.is_empty() {
+                std.sys.Stdio.write_out("Registered Imager in launcher (existing ${paths.bin_dir}/imager was kept)\n")?
+            } else {
+                std.sys.Stdio.write_out("Registered Imager in launcher and $link\n")?
+            }
+            0
+        }
+        _ => {
+            fail .Usage { msg: "unknown command '$cmd' (run 'imager --help')" }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        run_cli(args.view_of()) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("imager: I/O error")
+                1
+            }
+            e => {
+                std.sys.Stdio.eprintln("imager: ${error_message(e)}")
+                1
+            }
+        }
+    }
+}

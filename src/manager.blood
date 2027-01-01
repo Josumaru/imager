@@ -1,0 +1,851 @@
+namespace imager
+
+pub const MARKER_FILE: str = ".imager.json"
+
+pub struct ManagerPaths {
+    pub apps_dir: str
+    pub bin_dir: str
+    pub desktop_dir: str
+    pub icons_dir: str
+    pub systemd_user_dir: str = ""
+}
+
+pub fn user_paths() -> ManagerPaths needs { std.sys.Env } fails { AppError } {
+    let .Some(home) = std.sys.Env.var("HOME") else {
+        fail .NoHomeDir
+    }
+    if home.trim().is_empty() {
+        fail .NoHomeDir
+    }
+    let data_home = match std.sys.Env.var("XDG_DATA_HOME") {
+        .Some(v) => {
+            if v.trim().is_empty() {
+                std.path.join(home, ".local/share")
+            } else {
+                v
+            }
+        }
+        .None => std.path.join(home, ".local/share")
+    }
+    let config_home = match std.sys.Env.var("XDG_CONFIG_HOME") {
+        .Some(v) => {
+            if v.trim().is_empty() {
+                std.path.join(home, ".config")
+            } else {
+                v
+            }
+        }
+        .None => std.path.join(home, ".config")
+    }
+    ManagerPaths {
+        apps_dir: std.path.join(home, "Applications")
+        bin_dir: std.path.join(home, ".local/bin")
+        desktop_dir: std.path.join(data_home, "applications")
+        icons_dir: std.path.join(data_home, "icons/hicolor")
+        systemd_user_dir: std.path.join(config_home, "systemd/user")
+    }
+}
+
+fn strip_trailing_slashes(p: str) -> str {
+    let out = p.clone()
+    while out.len() > 1 && out.ends_with("/") {
+        out = out[0..out.len() - 1].clone()
+    }
+    out
+}
+
+pub fn is_bin_dir_in_path(paths: ManagerPaths) -> bool needs { std.sys.Env } {
+    let .Some(path_env) = std.sys.Env.var("PATH") else {
+        return false
+    }
+    let want = strip_trailing_slashes(paths.bin_dir)
+    for seg in path_env.split(":") {
+        if !seg.is_empty() && strip_trailing_slashes(seg) == want {
+            return true
+        }
+    }
+    false
+}
+
+pub fn refresh_desktop_caches(paths: ManagerPaths) needs { std.sys.Process } {
+    let udb = std.sys.command("update-desktop-database")
+    udb.args.push(paths.desktop_dir.clone())
+    let _ = std.sys.Process.run_status(udb) catch { std.sys.IoError { .. } => return }
+
+    let ic = std.sys.command("gtk-update-icon-cache")
+    ic.args.push("-q")
+    ic.args.push("-t")
+    ic.args.push("-f")
+    ic.args.push(paths.icons_dir.clone())
+    let _ = std.sys.Process.run_status(ic) catch { std.sys.IoError { .. } => return }
+}
+
+pub fn launch_detached(program: str, args: [str]) needs { std.sys.Process } fails { AppError } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Null
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+        detached: true
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch {
+        e => fail .Io { msg: "failed to launch $program: $e" }
+    }
+    let det = child.detach()
+    match move det {
+        .Ok(_) => {}
+        .Err(std.sys.IoDetachError { child, error }) => {
+            child.abort()
+            fail .Io { msg: "failed to detach $program: $error" }
+        }
+    }
+}
+
+fn empty_stat() -> std.sys.Stat {
+    std.sys.Stat { kind: .Other, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }
+}
+
+fn is_symlink_to(path: str, expected_target: str) -> bool needs { std.sys.Fs } {
+    let lst = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    if lst.kind != .Symlink {
+        return false
+    }
+    let target = std.sys.Fs.read_link(path) catch { std.sys.IoError { .. } => return false }
+    target == expected_target
+}
+
+fn is_direct_child_file(parent: str, child: str) -> bool {
+    let p = std.path.parent(child) catch { std.NotFound { .. } => return false }
+    if p != parent {
+        return false
+    }
+    let base = std.path.file_name(child) catch { std.NotFound { .. } => return false }
+    !base.is_empty() && base != "." && base != ".." && !base.starts_with(".")
+}
+
+fn is_symlink_owned_by(link_path: str, exec_path: str, apps_dir: str) -> bool needs { std.sys.Fs } {
+    let lst = std.sys.Fs.lstat(link_path) catch { std.sys.IoError { .. } => return false }
+    if lst.kind != .Symlink {
+        return false
+    }
+    let target = std.sys.Fs.read_link(link_path) catch { std.sys.IoError { .. } => return false }
+    target == exec_path || is_path_within(apps_dir, target)
+}
+
+fn is_direct_child_dir(parent: str, child: str) -> bool {
+    is_direct_child_file(parent, child)
+}
+
+fn save_marker(rec: AppRecord) needs { std.sys.Fs } fails { AppError } {
+    let marker = std.path.join(rec.install_dir, MARKER_FILE)
+    std.sys.write_text(marker, std.json.encode(rec)) catch {
+        e => fail .Io { msg: "$e" }
+    }
+}
+
+fn write_desktop_file(rec: AppRecord, paths: ManagerPaths) -> str
+    needs { std.sys.Fs }
+    fails { AppError }
+{
+    std.sys.Fs.make_dir_all(paths.desktop_dir) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    let dpath = std.path.join(paths.desktop_dir, "${rec.id}.desktop")
+    std.sys.write_text(dpath, render_desktop(rec)) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    dpath
+}
+
+fn install_icon_file(app_id: str, src_icon: str, paths: ManagerPaths) -> str
+    needs { std.sys.Fs }
+    fails { AppError }
+{
+    let ext = icon_ext(src_icon)
+    if ext.is_empty() {
+        fail .InvalidInput { msg: "unsupported icon format (use .svg, .png, .ico, or .jpg)" }
+    }
+    let exists = std.sys.Fs.exists(src_icon) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    if !exists {
+        fail .InvalidInput { msg: "icon file not found: $src_icon" }
+    }
+    let subdir = if ext == "svg" { "scalable/apps" } else { "256x256/apps" }
+    let dest_dir = std.path.join(paths.icons_dir, subdir)
+    std.sys.Fs.make_dir_all(dest_dir) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    let dest_icon = std.path.join(dest_dir, "$app_id.$ext")
+    if src_icon == dest_icon {
+        return dest_icon
+    }
+    let dest_lst = std.sys.Fs.lstat(dest_icon) catch { std.sys.IoError { .. } => empty_stat() }
+    if dest_lst.kind == .Symlink {
+        let _ = std.sys.Fs.remove(dest_icon) catch {
+            e => fail .Io { msg: "failed to replace symlink icon $dest_icon: $e" }
+        }
+    }
+    let _ = std.sys.Fs.copy_file(src_icon, dest_icon) catch {
+        e => fail .Io { msg: "failed to copy icon: $e" }
+    }
+    dest_icon
+}
+
+fn remove_icon_files(app_id: str, current_icon: str, keep_path: str, paths: ManagerPaths) needs { std.sys.Fs } {
+    if !current_icon.is_empty() && current_icon != keep_path && is_path_within(paths.icons_dir, current_icon) && (std.sys.Fs.exists(current_icon) ?? false) {
+        let _ = try std.sys.Fs.remove(current_icon)
+    }
+    let exts: [str; 4] = ["svg", "png", "ico", "jpg"]
+    let dirs: [str; 2] = ["scalable/apps", "256x256/apps"]
+    for d in dirs {
+        for ext in exts {
+            let p = std.path.join(paths.icons_dir, "$d/$app_id.$ext")
+            if p != keep_path && (std.sys.Fs.exists(p) ?? false) {
+                let _ = try std.sys.Fs.remove(p)
+            }
+        }
+    }
+}
+
+fn create_bin_symlink(cmd_name: str, exec_path: str, paths: ManagerPaths, allow_any_managed: bool) -> str
+    needs { std.sys.Fs }
+    fails { AppError }
+{
+    if !is_valid_cmd_name(cmd_name) {
+        fail .InvalidInput { msg: "command name must contain only ASCII letters, digits, '-', '_', or '.'" }
+    }
+    std.sys.Fs.make_dir_all(paths.bin_dir) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    let link_path = std.path.join(paths.bin_dir, cmd_name)
+    let lst = std.sys.Fs.lstat(link_path) catch { std.sys.IoError { .. } => empty_stat() }
+    if (std.sys.Fs.exists(link_path) ?? false) || lst.kind == .Symlink {
+        let owned = if allow_any_managed {
+            is_symlink_owned_by(link_path, exec_path, paths.apps_dir)
+        } else {
+            is_symlink_to(link_path, exec_path)
+        }
+        if lst.kind == .Symlink && owned {
+            let _ = std.sys.Fs.remove(link_path) catch {
+                e => fail .Io { msg: "failed to replace symlink $link_path: $e" }
+            }
+        } else {
+            fail .CommandExists { cmd: cmd_name.clone(), path: link_path }
+        }
+    }
+    std.sys.Fs.symlink(exec_path, link_path) catch {
+        e => fail .Io { msg: "failed to create PATH symlink $link_path: $e" }
+    }
+    link_path
+}
+
+fn replace_prefix(full: str, old_prefix: str, new_prefix: str) -> str {
+    if full.starts_with(old_prefix) {
+        return "$new_prefix${full[old_prefix.len()..full.len()]}"
+    }
+    full.clone()
+}
+
+fn path_occupied(path: str) -> bool needs { std.sys.Fs } {
+    if std.sys.Fs.exists(path) ?? false {
+        return true
+    }
+    let lst = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    lst.kind == .Symlink
+}
+
+fn make_unique_cmd(base: str, exec_path: str, paths: ManagerPaths) -> str needs { std.sys.Fs } {
+    let candidate = if is_valid_cmd_name(base) { base.clone() } else { "app" }
+    let p = std.path.join(paths.bin_dir, candidate)
+    if !path_occupied(p) {
+        return candidate
+    }
+    if is_symlink_to(p, exec_path) {
+        return candidate
+    }
+    let i: u64 = 2
+    while i < 100 {
+        let next = "$candidate-$i"
+        if is_valid_cmd_name(next) {
+            let np = std.path.join(paths.bin_dir, next)
+            if !path_occupied(np) || is_symlink_to(np, exec_path) {
+                return next
+            }
+        }
+        i += 1
+    }
+    candidate
+}
+
+fn make_unique_app_id(base_slug: str, target_dir: str, paths: ManagerPaths) -> str needs { std.sys.Fs } {
+    let existing = list_apps(paths)
+    let base_id = "local.imager.$base_slug"
+    let taken = for app in existing {
+        if app.id == base_id && app.install_dir != target_dir {
+            break true
+        }
+    } else {
+        false
+    }
+    if !taken {
+        return base_id
+    }
+    let i: u64 = 2
+    while i < 100 {
+        let cand = "$base_id-$i"
+        let conflict = for app in existing {
+            if app.id == cand && app.install_dir != target_dir {
+                break true
+            }
+        } else {
+            false
+        }
+        if !conflict {
+            return cand
+        }
+        i += 1
+    }
+    base_id
+}
+
+fn cleanup_staging_quiet(staging_dir: str) needs { std.sys.Fs } {
+    if std.sys.Fs.exists(staging_dir) ?? false {
+        let _ = std.sys.Fs.remove_tree(staging_dir) catch {
+            std.sys.IoError { .. } => return
+        }
+    }
+}
+
+pub fn install_from_file(pkg_path: str, overwrite: bool, paths: ManagerPaths) -> AppRecord
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { AppError }
+{
+    let kind = detect_kind(pkg_path)
+    if kind == .Unknown {
+        fail .UnsupportedFormat { path: pkg_path.clone() }
+    }
+
+    std.sys.Fs.make_dir_all(paths.apps_dir) catch {
+        e => fail .Io { msg: "$e" }
+    }
+
+    let pid = std.sys.Process.pid()
+    let now_s = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    let staging_dir = std.path.join(paths.apps_dir, ".imager-staging-$pid-$now_s")
+    cleanup_staging_quiet(staging_dir)
+    std.sys.Fs.create_dir_mode(staging_dir, 448) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    errdefer {
+        cleanup_staging_quiet(staging_dir)
+    }
+
+    extract_package(pkg_path, kind, staging_dir)?
+    let disc = discover_app(staging_dir, pkg_path)?
+
+    let dir_name = sanitize_dir_name(disc.name)
+    validate_app_name(dir_name)?
+    let target_dir = std.path.join(paths.apps_dir, dir_name)
+    let app_id = make_unique_app_id(slugify_token(dir_name), target_dir, paths)
+
+    let already = std.sys.Fs.exists(target_dir) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    if already && !overwrite {
+        fail .AlreadyInstalled { name: disc.name.clone(), path: target_dir }
+    }
+
+    let backup_dir = std.path.join(paths.apps_dir, ".imager-backup-$pid-$now_s")
+    if already {
+        cleanup_staging_quiet(backup_dir)
+        std.sys.Fs.rename(target_dir, backup_dir) catch {
+            e => fail .Io { msg: "$e" }
+        }
+    }
+
+    let move_src = disc.root_dir.clone()
+    std.sys.Fs.rename(move_src, target_dir) catch {
+        e => {
+            if already {
+                let _ = std.sys.Fs.rename(backup_dir, target_dir) catch { std.sys.IoError { .. } => () }
+            }
+            fail .Io { msg: "failed to install into $target_dir: $e" }
+        }
+    }
+    if move_src != staging_dir {
+        cleanup_staging_quiet(staging_dir)
+    }
+
+    let final_exec = replace_prefix(disc.exec_path, disc.root_dir, target_dir)
+    ensure_exec_bit(final_exec.clone())
+
+    let icon_dest = ""
+    if !disc.icon_path.is_empty() {
+        let final_src_icon = replace_prefix(disc.icon_path, disc.root_dir, target_dir)
+        icon_dest = install_icon_file(app_id, final_src_icon, paths) catch {
+            AppError.InvalidInput { .. } | AppError.Io { .. } => ""
+            other => fail other
+        }
+    }
+
+    let cmd_name = make_unique_cmd(disc.cmd_name, final_exec, paths)
+    let bin_link = create_bin_symlink(cmd_name, final_exec, paths, false) catch {
+        AppError.CommandExists { .. } | AppError.InvalidInput { .. } | AppError.Io { .. } => ""
+        other => fail other
+    }
+    let source_name = std.path.file_name(pkg_path) catch { std.NotFound { .. } => "" }
+    let size_bytes = dir_size_bytes(target_dir)
+
+    let rec = AppRecord {
+        id: app_id
+        name: sanitize_desktop_val(dir_name)
+        cmd_name: cmd_name
+        version: sanitize_desktop_val(disc.version)
+        summary: sanitize_desktop_val(disc.summary)
+        categories: sanitize_categories(disc.categories)
+        source_kind: kind_label(kind)
+        source_name: source_name
+        size_bytes: size_bytes
+        install_dir: target_dir.clone()
+        exec_path: final_exec
+        bin_link: bin_link
+        desktop_file: ""
+        icon_file: icon_dest
+        installed_at: now_s
+    }
+    let rec_ok = try validate_record(rec)
+    if rec_ok.is_err() {
+        if already {
+            cleanup_staging_quiet(target_dir)
+            let _ = std.sys.Fs.rename(backup_dir, target_dir) catch { std.sys.IoError { .. } => () }
+        } else {
+            cleanup_staging_quiet(target_dir)
+        }
+        validate_record(rec)?
+    }
+    let dpath = write_desktop_file(rec, paths) catch {
+        e => {
+            if already {
+                cleanup_staging_quiet(target_dir)
+                let _ = std.sys.Fs.rename(backup_dir, target_dir) catch { std.sys.IoError { .. } => () }
+            }
+            fail e
+        }
+    }
+    rec.desktop_file = dpath
+    save_marker(rec) catch {
+        e => {
+            if already {
+                cleanup_staging_quiet(target_dir)
+                let _ = std.sys.Fs.rename(backup_dir, target_dir) catch { std.sys.IoError { .. } => () }
+            }
+            fail e
+        }
+    }
+    if already {
+        cleanup_staging_quiet(backup_dir)
+    }
+    refresh_desktop_caches(paths)
+    rec
+}
+
+pub fn list_apps(paths: ManagerPaths) -> Vec<AppRecord> needs { std.sys.Fs } {
+    let out: Vec<AppRecord> = []
+    if !(std.sys.Fs.exists(paths.apps_dir) ?? false) {
+        return out
+    }
+    let entries = std.sys.Fs.list(paths.apps_dir) ?? []
+    for entry in entries {
+        if entry.name.starts_with(".") {
+            continue
+        }
+        let dir = std.path.join(paths.apps_dir, entry.name)
+        let marker = std.path.join(dir, MARKER_FILE)
+        if !(std.sys.Fs.exists(marker) ?? false) {
+            continue
+        }
+        let txt = std.sys.Fs.read_text(marker) catch { _ => continue }
+        let rec = std.json.decode<AppRecord>(txt) catch { _ => continue }
+        let ok = try validate_record(rec)
+        if ok.is_err() {
+            continue
+        }
+        // Never trust marker paths pointing outside their owned directories.
+        if !is_path_within(dir, rec.exec_path) {
+            continue
+        }
+        let expected_desktop = std.path.join(paths.desktop_dir, "${rec.id}.desktop")
+        if !rec.desktop_file.is_empty() && rec.desktop_file != expected_desktop {
+            continue
+        }
+        if !rec.icon_file.is_empty() && !is_path_within(paths.icons_dir, rec.icon_file) {
+            rec.icon_file = ""
+        }
+        if !rec.bin_link.is_empty() && !is_direct_child_file(paths.bin_dir, rec.bin_link) {
+            rec.bin_link = ""
+        }
+        rec.install_dir = dir
+        out.push(rec)
+    }
+    out
+}
+
+fn send_desktop_notification(title: str, body: str) needs { std.sys.Process } {
+    if !tool_exists("notify-send") {
+        return
+    }
+    let cmd = std.sys.command("notify-send")
+    cmd.args.push("-a")
+    cmd.args.push("Imager")
+    cmd.args.push(title.clone())
+    cmd.args.push(body.clone())
+    let _ = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return
+    }
+}
+
+pub fn scan_applications_folder_opts(paths: ManagerPaths, wait_stable: bool, notify: bool) -> u64
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { AppError }
+{
+    if !(std.sys.Fs.exists(paths.apps_dir) ?? false) {
+        return 0
+    }
+    let existing = list_apps(paths)
+    let entries = std.sys.Fs.list(paths.apps_dir) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    // Gather candidates first so empty scans exit immediately without sleeping.
+    let candidates: Vec<(str, str, u64)> = []
+    for entry in entries {
+        if entry.name.starts_with(".") {
+            continue
+        }
+        let full = std.path.join(paths.apps_dir, entry.name)
+        let st = std.sys.Fs.lstat(full) catch { std.sys.IoError { .. } => continue }
+        if st.kind != .File || !is_supported_path(full) {
+            continue
+        }
+        let already_imported = for app in existing {
+            if !app.source_name.is_empty() && app.source_name == entry.name {
+                break true
+            }
+        } else {
+            false
+        }
+        if already_imported {
+            continue
+        }
+        candidates.push((entry.name.clone(), full, st.len))
+    }
+    if candidates.is_empty() {
+        return 0
+    }
+    let count: u64 = 0
+    for item in candidates {
+        let (_fname, full, prev_len) = item
+        if wait_stable {
+            let stable = false
+            let rounds: u64 = 0
+            let last_len = prev_len
+            // Poll only while actively dropped files are still growing (directory inotify
+            // does not emit IN_CLOSE_WRITE for child writes, e.g. slow `cp`).
+            while rounds < 60 {
+                std.time.sleep(std.time.millis(500))
+                let st_now = std.sys.Fs.lstat(full) catch { std.sys.IoError { .. } => break }
+                if st_now.kind != .File {
+                    break
+                }
+                if st_now.len > 0 && st_now.len == last_len {
+                    stable = true
+                    break
+                }
+                last_len = st_now.len
+                rounds += 1
+            }
+            if !stable {
+                continue
+            }
+        }
+        // Pass overwrite=false so dropping an unrelated archive never destroys an existing app.
+        let res = try install_from_file(full, false, paths)
+        match res {
+            .Ok(rec) => {
+                count += 1
+                if notify {
+                    let msg = if rec.cmd_name.is_empty() {
+                        "Ready in launcher"
+                    } else {
+                        "Ready in launcher & PATH (${rec.cmd_name})"
+                    }
+                    send_desktop_notification("Installed ${rec.name}", msg)
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+    count
+}
+
+pub fn scan_applications_folder(paths: ManagerPaths) -> u64
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { AppError }
+{
+    scan_applications_folder_opts(paths, false, false)?
+}
+
+pub const WATCH_PATH_UNIT: str = "imager-watch.path"
+pub const WATCH_SERVICE_UNIT: str = "imager-watch.service"
+
+pub fn is_watcher_enabled(paths: ManagerPaths) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if paths.systemd_user_dir.is_empty() {
+        return false
+    }
+    let path_file = std.path.join(paths.systemd_user_dir, WATCH_PATH_UNIT)
+    if !(std.sys.Fs.exists(path_file) ?? false) {
+        return false
+    }
+    if !tool_exists("systemctl") {
+        return false
+    }
+    let cmd = std.sys.command("systemctl")
+    cmd.args.push("--user")
+    cmd.args.push("is-active")
+    cmd.args.push("--quiet")
+    cmd.args.push(WATCH_PATH_UNIT.clone())
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return false
+    }
+    run_exit_code(out) == 0
+}
+
+pub fn enable_watcher(bin_path: str, paths: ManagerPaths)
+    needs { std.sys.Fs, std.sys.Process }
+    fails { AppError }
+{
+    if !bin_path.starts_with("/") {
+        fail .InvalidInput { msg: "imager binary path must be absolute for systemd ExecStart=: $bin_path" }
+    }
+    if paths.systemd_user_dir.is_empty() {
+        fail .InvalidInput { msg: "systemd user directory is not configured" }
+    }
+    if !tool_exists("systemctl") {
+        fail .MissingTool { tool: "systemctl", hint: "realtime folder watch uses systemd --user .path units" }
+    }
+    std.sys.Fs.make_dir_all(paths.apps_dir) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    std.sys.Fs.make_dir_all(paths.systemd_user_dir) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    let path_file = std.path.join(paths.systemd_user_dir, WATCH_PATH_UNIT)
+    let svc_file = std.path.join(paths.systemd_user_dir, WATCH_SERVICE_UNIT)
+    std.sys.write_text(path_file, render_watch_path_unit(paths.apps_dir)) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    std.sys.write_text(svc_file, render_watch_service_unit(bin_path)) catch {
+        e => fail .Io { msg: "$e" }
+    }
+
+    let reload_cmd = std.sys.command("systemctl")
+    reload_cmd.args.push("--user")
+    reload_cmd.args.push("daemon-reload")
+    let _ = std.sys.Process.run_status(reload_cmd) catch {
+        e => fail .Io { msg: "failed to run systemctl daemon-reload: $e" }
+    }
+
+    let enable_cmd = std.sys.command("systemctl")
+    enable_cmd.args.push("--user")
+    enable_cmd.args.push("enable")
+    enable_cmd.args.push("--now")
+    enable_cmd.args.push(WATCH_PATH_UNIT.clone())
+    let out = std.sys.Process.run_status(enable_cmd) catch {
+        e => fail .Io { msg: "failed to enable $WATCH_PATH_UNIT: $e" }
+    }
+    if run_exit_code(out) != 0 {
+        fail .Io { msg: "systemctl --user enable --now $WATCH_PATH_UNIT failed" }
+    }
+}
+
+pub fn disable_watcher(paths: ManagerPaths)
+    needs { std.sys.Fs, std.sys.Process }
+    fails { AppError }
+{
+    if tool_exists("systemctl") {
+        let stop_cmd = std.sys.command("systemctl")
+        stop_cmd.args.push("--user")
+        stop_cmd.args.push("disable")
+        stop_cmd.args.push("--now")
+        stop_cmd.args.push(WATCH_PATH_UNIT.clone())
+        let _ = std.sys.Process.run_status(stop_cmd) catch {
+            std.sys.IoError { .. } => std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+        }
+    }
+    if !paths.systemd_user_dir.is_empty() {
+        let path_file = std.path.join(paths.systemd_user_dir, WATCH_PATH_UNIT)
+        let svc_file = std.path.join(paths.systemd_user_dir, WATCH_SERVICE_UNIT)
+        if std.sys.Fs.exists(path_file) ?? false {
+            let _ = try std.sys.Fs.remove(path_file)
+        }
+        if std.sys.Fs.exists(svc_file) ?? false {
+            let _ = try std.sys.Fs.remove(svc_file)
+        }
+    }
+    if tool_exists("systemctl") {
+        let reload_cmd = std.sys.command("systemctl")
+        reload_cmd.args.push("--user")
+        reload_cmd.args.push("daemon-reload")
+        let _ = std.sys.Process.run_status(reload_cmd) catch {
+            std.sys.IoError { .. } => std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+        }
+    }
+}
+
+fn find_app_index(apps: [AppRecord], query: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < apps.len() {
+        if apps[i].id == query {
+            return .Some(i)
+        }
+        i += 1
+    }
+    let matched: Option<u64> = .None
+    let count: u64 = 0
+    i = 0
+    while i < apps.len() {
+        if std.text.eq_ignore_ascii_case(apps[i].name, query) || std.text.eq_ignore_ascii_case(apps[i].cmd_name, query) {
+            matched = .Some(i)
+            count += 1
+        }
+        i += 1
+    }
+    if count == 1 { matched } else { .None }
+}
+
+pub fn find_app(query: str, paths: ManagerPaths) -> AppRecord
+    needs { std.sys.Fs }
+    fails { AppError }
+{
+    let apps = list_apps(paths)
+    let .Some(idx) = find_app_index(apps.view_of(), query) else {
+        fail .NotInstalled { query: query.clone() }
+    }
+    apps[idx].clone()
+}
+
+pub fn rename_app(query: str, new_name: str, paths: ManagerPaths) -> AppRecord
+    needs { std.sys.Fs, std.sys.Process }
+    fails { AppError }
+{
+    validate_app_name(new_name)?
+    let rec = find_app(query, paths)?
+    rec.name = new_name.trim().clone()
+    let dpath = write_desktop_file(rec, paths)?
+    rec.desktop_file = dpath
+    save_marker(rec)?
+    refresh_desktop_caches(paths)
+    rec
+}
+
+pub fn set_app_command(query: str, new_cmd: str, paths: ManagerPaths) -> AppRecord
+    needs { std.sys.Fs }
+    fails { AppError }
+{
+    let trimmed = new_cmd.trim()
+    if !is_valid_cmd_name(trimmed) {
+        fail .InvalidInput { msg: "command name must contain only ASCII letters, digits, '-', '_', or '.'" }
+    }
+    let rec = find_app(query, paths)?
+    let new_link = create_bin_symlink(trimmed, rec.exec_path, paths, false)?
+    if !rec.bin_link.is_empty() && rec.bin_link != new_link && is_symlink_to(rec.bin_link, rec.exec_path) {
+        let _ = try std.sys.Fs.remove(rec.bin_link)
+    }
+    rec.cmd_name = trimmed.clone()
+    rec.bin_link = new_link
+    save_marker(rec)?
+    rec
+}
+
+pub fn set_app_icon(query: str, icon_src_path: str, paths: ManagerPaths) -> AppRecord
+    needs { std.sys.Fs, std.sys.Process }
+    fails { AppError }
+{
+    let rec = find_app(query, paths)?
+    // Install the new icon first so a bad file never destroys the existing icon.
+    let dest = install_icon_file(rec.id, icon_src_path, paths)?
+    remove_icon_files(rec.id, rec.icon_file, dest, paths)
+    rec.icon_file = dest
+    let dpath = write_desktop_file(rec, paths)?
+    rec.desktop_file = dpath
+    save_marker(rec)?
+    refresh_desktop_caches(paths)
+    rec
+}
+
+pub fn remove_app_icon(query: str, paths: ManagerPaths) -> AppRecord
+    needs { std.sys.Fs, std.sys.Process }
+    fails { AppError }
+{
+    let rec = find_app(query, paths)?
+    remove_icon_files(rec.id, rec.icon_file, "", paths)
+    rec.icon_file = ""
+    let dpath = write_desktop_file(rec, paths)?
+    rec.desktop_file = dpath
+    save_marker(rec)?
+    refresh_desktop_caches(paths)
+    rec
+}
+
+pub fn uninstall_app(query: str, paths: ManagerPaths) -> AppRecord
+    needs { std.sys.Fs, std.sys.Process }
+    fails { AppError }
+{
+    let rec = find_app(query, paths)?
+    if !is_direct_child_dir(paths.apps_dir, rec.install_dir) {
+        fail .InvalidInput { msg: "refusing to remove path outside ${paths.apps_dir}: ${rec.install_dir}" }
+    }
+    if !rec.bin_link.is_empty() && is_symlink_to(rec.bin_link, rec.exec_path) {
+        let _ = try std.sys.Fs.remove(rec.bin_link)
+    }
+    remove_icon_files(rec.id, rec.icon_file, "", paths)
+    if !rec.desktop_file.is_empty() && (std.sys.Fs.exists(rec.desktop_file) ?? false) {
+        let _ = try std.sys.Fs.remove(rec.desktop_file)
+    }
+    let fallback_desktop = std.path.join(paths.desktop_dir, "${rec.id}.desktop")
+    if (std.sys.Fs.exists(fallback_desktop) ?? false) {
+        let _ = try std.sys.Fs.remove(fallback_desktop)
+    }
+    if (std.sys.Fs.exists(rec.install_dir) ?? false) {
+        std.sys.Fs.remove_tree(rec.install_dir) catch {
+            e => fail .Io { msg: "$e" }
+        }
+    }
+    refresh_desktop_caches(paths)
+    rec
+}
+
+pub fn register_self_desktop(bin_path: str, paths: ManagerPaths) -> str
+    needs { std.sys.Fs, std.sys.Process }
+    fails { AppError }
+{
+    std.sys.Fs.make_dir_all(paths.desktop_dir) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    let dpath = std.path.join(paths.desktop_dir, "imager.desktop")
+    let body = "[Desktop Entry]\nType=Application\nName=Imager\nComment=Universal Linux App Manager (.AppImage, .deb, .tar.*, .zip)\nExec=${quote_desktop_exec(bin_path)} %f\nIcon=system-software-install\nMimeType=$SUPPORTED_MIME_TYPES\nCategories=System;Utility;\nTerminal=false\nStartupWMClass=imager\n"
+    std.sys.write_text(dpath, body) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    let link = create_bin_symlink("imager", bin_path, paths, false) catch {
+        AppError.CommandExists { .. } | AppError.InvalidInput { .. } | AppError.Io { .. } => ""
+        other => fail other
+    }
+    refresh_desktop_caches(paths)
+    link
+}

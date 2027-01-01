@@ -1,0 +1,458 @@
+namespace imager
+
+@derive(Copy, Eq)
+pub enum PackageKind {
+    AppImage
+    Deb
+    TarGz
+    TarXz
+    TarZst
+    TarBz2
+    Zip
+    Unknown
+}
+
+pub fn detect_kind(path: str) -> PackageKind {
+    let lower = std.text.lower(path)
+    if lower.ends_with(".appimage") {
+        return .AppImage
+    }
+    if lower.ends_with(".deb") {
+        return .Deb
+    }
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        return .TarGz
+    }
+    if lower.ends_with(".tar.xz") || lower.ends_with(".txz") {
+        return .TarXz
+    }
+    if lower.ends_with(".tar.zst") || lower.ends_with(".tzst") {
+        return .TarZst
+    }
+    if lower.ends_with(".tar.bz2") || lower.ends_with(".tbz2") {
+        return .TarBz2
+    }
+    if lower.ends_with(".zip") {
+        return .Zip
+    }
+    .Unknown
+}
+
+pub fn kind_label(kind: PackageKind) -> str {
+    match kind {
+        .AppImage => "AppImage"
+        .Deb => "deb"
+        .TarGz => "tar.gz"
+        .TarXz => "tar.xz"
+        .TarZst => "tar.zst"
+        .TarBz2 => "tar.bz2"
+        .Zip => "zip"
+        .Unknown => "unknown"
+    }
+}
+
+pub fn is_supported_path(path: str) -> bool {
+    detect_kind(path) != .Unknown
+}
+
+pub enum AppError {
+    UnsupportedFormat { path: str }
+    MissingTool { tool: str, hint: str }
+    ExtractFailed { msg: str }
+    NoExecutable { path: str }
+    InvalidInput { msg: str }
+    AlreadyInstalled { name: str, path: str }
+    CommandExists { cmd: str, path: str }
+    NotInstalled { query: str }
+    NoHomeDir
+    Io { msg: str }
+    Usage { msg: str }
+}
+
+pub fn error_message(e: AppError) -> str {
+    match e {
+        .UnsupportedFormat { path } => "unsupported format: $path (expected .AppImage, .deb, .tar.gz, .tar.xz, .tar.zst, .tar.bz2, or .zip)"
+        .MissingTool { tool, hint } => "missing required tool '$tool' ($hint)"
+        .ExtractFailed { msg } => "extraction failed: $msg"
+        .NoExecutable { path } => "could not find an executable inside $path"
+        .InvalidInput { msg } => "invalid input: $msg"
+        .AlreadyInstalled { name, path } => "'$name' is already installed at $path"
+        .CommandExists { cmd, path } => "command '$cmd' already exists at $path"
+        .NotInstalled { query } => "app '$query' is not installed"
+        .NoHomeDir => "HOME environment variable is not set"
+        .Io { msg } => "I/O error: $msg"
+        .Usage { msg } => msg.clone()
+    }
+}
+
+@derive(std.Json)
+pub struct AppRecord {
+    pub id: str
+    pub name: str
+    pub cmd_name: str
+    pub version: str = "1.0.0"
+    pub summary: str = ""
+    pub categories: str = "Utility;"
+    pub source_kind: str = "unknown"
+    pub source_name: str = ""
+    pub size_bytes: u64 = 0
+    pub install_dir: str
+    pub exec_path: str
+    pub bin_link: str = ""
+    pub desktop_file: str = ""
+    pub icon_file: str = ""
+    pub installed_at: u64 = 0
+}
+
+pub const SUPPORTED_MIME_TYPES: str = "application/x-iso9660-appimage;application/vnd.debian.binary-package;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;application/x-bzip-compressed-tar;application/zip;"
+
+pub struct DesktopMeta {
+    pub name: str = ""
+    pub summary: str = ""
+    pub exec: str = ""
+    pub icon: str = ""
+    pub categories: str = ""
+    pub version: str = ""
+}
+
+pub fn has_control_chars(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn is_valid_id(id: str) -> bool {
+    if id.is_empty() || id.starts_with(".") || id.contains("..") {
+        return false
+    }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 46 || b == 45 || b == 95
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_valid_cmd_name(cmd: str) -> bool {
+    if cmd.is_empty() || cmd.len() > 64 || cmd.starts_with(".") || cmd.starts_with("-") {
+        return false
+    }
+    for i in 0..cmd.len() {
+        let b = cmd.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 46
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_valid_categories(s: str) -> bool {
+    if s.trim().is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 59 || b == 45 || b == 95
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn sanitize_dir_name(raw: str) -> str {
+    let cleaned = raw.replace("/", "-").replace("\\", "-").trim().clone()
+    while cleaned.starts_with(".") {
+        cleaned = cleaned[1..cleaned.len()].trim().clone()
+    }
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return "App"
+    }
+    cleaned
+}
+
+pub fn validate_app_name(name: str) fails { AppError } {
+    if name.trim().is_empty() {
+        fail .InvalidInput { msg: "app name must not be empty" }
+    }
+    if has_control_chars(name) {
+        fail .InvalidInput { msg: "app name must not contain control characters" }
+    }
+    let t = name.trim()
+    if name.contains("/") || name.contains("\\") || t == "." || t == ".." || t.starts_with(".") {
+        fail .InvalidInput { msg: "app name contains disallowed path characters or starts with '.'" }
+    }
+}
+
+pub fn validate_record(rec: AppRecord) fails { AppError } {
+    if !is_valid_id(rec.id) {
+        fail .InvalidInput { msg: "invalid app id '${rec.id}'" }
+    }
+    validate_app_name(rec.name)?
+    if !rec.cmd_name.is_empty() && !is_valid_cmd_name(rec.cmd_name) {
+        fail .InvalidInput { msg: "invalid command name '${rec.cmd_name}'" }
+    }
+    if has_control_chars(rec.version) || has_control_chars(rec.summary) {
+        fail .InvalidInput { msg: "version and summary must not contain control characters" }
+    }
+    if !rec.categories.is_empty() && !is_valid_categories(rec.categories) {
+        fail .InvalidInput { msg: "categories contain disallowed characters" }
+    }
+}
+
+pub fn slugify_token(raw: str) -> str {
+    let out = ""
+    let prev_dash = true
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b >= 65 && b <= 90 {
+            let low = b + 32
+            out.push_byte(low)
+            prev_dash = false
+        } else if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+            out.push_byte(b)
+            prev_dash = false
+        } else if !prev_dash {
+            out.push("-")
+            prev_dash = true
+        }
+    }
+    while out.ends_with("-") {
+        out = out[0..out.len() - 1].clone()
+    }
+    if out.is_empty() {
+        return "app"
+    }
+    out
+}
+
+pub fn strip_archive_suffix(filename: str) -> str {
+    let lower = std.text.lower(filename)
+    let suffixes: [str; 10] = [
+        ".appimage", ".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2",
+        ".tgz", ".txz", ".tzst", ".tbz2", ".deb"
+    ]
+    for sfx in suffixes {
+        if lower.ends_with(sfx) && filename.len() > sfx.len() {
+            return filename[0..filename.len() - sfx.len()].clone()
+        }
+    }
+    if lower.ends_with(".zip") && filename.len() > 4 {
+        return filename[0..filename.len() - 4].clone()
+    }
+    filename.clone()
+}
+
+pub fn clean_app_name_from_filename(filename: str) -> str {
+    let stem = strip_archive_suffix(filename)
+    let cleaned = stem.replace("_", " ").replace("-", " ")
+    let trimmed = cleaned.trim()
+    if trimmed.is_empty() {
+        return "App"
+    }
+    trimmed.clone()
+}
+
+pub fn sanitize_desktop_val(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 {
+            out.push(" ")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.trim().clone()
+}
+
+pub fn sanitize_categories(s: str) -> str {
+    if is_valid_categories(s) {
+        if s.ends_with(";") { s.clone() } else { "$s;" }
+    } else {
+        "Utility;"
+    }
+}
+
+pub fn quote_desktop_exec(path: str) -> str {
+    let escaped = path
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+        .replace("%", "%%")
+    "\"$escaped\""
+}
+
+pub fn first_exec_token(exec_line: str) -> str {
+    let trimmed = exec_line.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    if trimmed.starts_with("\"") {
+        let rest = trimmed[1..trimmed.len()]
+        let i: u64 = 0
+        while i < rest.len() {
+            if rest.byte(i) == 34 {
+                return rest[0..i].clone()
+            }
+            i += 1
+        }
+        return rest.clone()
+    }
+    let parts = trimmed.split(" ")
+    for p in parts {
+        if !p.is_empty() {
+            return p.clone()
+        }
+    }
+    ""
+}
+
+pub fn parse_desktop(content: str) -> DesktopMeta {
+    let meta = DesktopMeta {}
+    let in_main = false
+    for line in content.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") {
+            continue
+        }
+        if t.starts_with("[") {
+            in_main = t == "[Desktop Entry]"
+            continue
+        }
+        if !in_main {
+            continue
+        }
+        let eq = t.find("=") catch {
+            std.NotFound { .. } => continue
+        }
+        let key = t[0..eq].trim()
+        let val = t[eq + 1..t.len()].trim()
+        match key {
+            "Name" => {
+                if meta.name.is_empty() {
+                    meta.name = sanitize_desktop_val(val)
+                }
+            }
+            "Comment" => {
+                if meta.summary.is_empty() {
+                    meta.summary = sanitize_desktop_val(val)
+                }
+            }
+            "Exec" => {
+                if meta.exec.is_empty() {
+                    meta.exec = val.clone()
+                }
+            }
+            "Icon" => {
+                if meta.icon.is_empty() {
+                    meta.icon = sanitize_desktop_val(val)
+                }
+            }
+            "Categories" => {
+                if meta.categories.is_empty() {
+                    meta.categories = sanitize_desktop_val(val)
+                }
+            }
+            "X-AppImage-Version" => {
+                if meta.version.is_empty() {
+                    meta.version = sanitize_desktop_val(val)
+                }
+            }
+            _ => {}
+        }
+    }
+    meta
+}
+
+pub fn render_desktop(rec: AppRecord) -> str {
+    let icon_val = if rec.icon_file.is_empty() {
+        "application-x-executable"
+    } else {
+        rec.icon_file.clone()
+    }
+    let cats = sanitize_categories(rec.categories)
+    let out = "[Desktop Entry]\nType=Application\nName=${sanitize_desktop_val(rec.name)}\n"
+    if !rec.summary.trim().is_empty() {
+        out.push("Comment=${sanitize_desktop_val(rec.summary)}\n")
+    }
+    out.push("Exec=${quote_desktop_exec(rec.exec_path)}\n")
+    out.push("Icon=$icon_val\n")
+    out.push("Categories=$cats\n")
+    out.push("Terminal=false\n")
+    out.push("StartupWMClass=${sanitize_desktop_val(rec.id)}\n")
+    out.push("X-Imager-ID=${sanitize_desktop_val(rec.id)}\n")
+    if !rec.version.trim().is_empty() {
+        out.push("X-Imager-Version=${sanitize_desktop_val(rec.version)}\n")
+    }
+    out
+}
+
+pub fn render_watch_path_unit(apps_dir: str) -> str {
+    let safe_dir = sanitize_desktop_val(apps_dir).replace("%", "%%")
+    "[Unit]\nDescription=Watch Applications folder for new Linux apps (Imager)\nStartLimitIntervalSec=15\nStartLimitBurst=6\n\n[Path]\nPathChanged=$safe_dir\nUnit=imager-watch.service\nMakeDirectory=yes\n\n[Install]\nWantedBy=default.target\n"
+}
+
+pub fn render_watch_service_unit(bin_path: str) -> str {
+    let safe_bin = sanitize_desktop_val(bin_path)
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("%", "%%")
+    "[Unit]\nDescription=Auto-install new Linux apps from Applications folder (Imager)\n\n[Service]\nType=oneshot\nExecStart=\"$safe_bin\" scan --wait --notify\n"
+}
+
+pub fn app_initial(name: str) -> str {
+    let t = name.trim()
+    if t.is_empty() {
+        return "A"
+    }
+    let end: u64 = 1
+    while end < t.len() && (t.byte(end) & 192) == 128 {
+        end += 1
+    }
+    t[0..end].clone()
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes < 1024 {
+        return "$bytes B"
+    }
+    if bytes < 1_048_576 {
+        let whole = bytes / 1024
+        let frac = ((bytes % 1024) * 10) / 1024
+        return "$whole.$frac KB"
+    }
+    if bytes < 1_073_741_824 {
+        let whole = bytes / 1_048_576
+        let frac = ((bytes % 1_048_576) * 10) / 1_048_576
+        return "$whole.$frac MB"
+    }
+    let whole = bytes / 1_073_741_824
+    let frac = ((bytes % 1_073_741_824) * 10) / 1_073_741_824
+    "$whole.$frac GB"
+}
+
+pub fn icon_ext(path: str) -> str {
+    let lower = std.text.lower(path)
+    if lower.ends_with(".svg") || lower.ends_with(".svgz") {
+        return "svg"
+    }
+    if lower.ends_with(".png") {
+        return "png"
+    }
+    if lower.ends_with(".ico") {
+        return "ico"
+    }
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        return "jpg"
+    }
+    ""
+}

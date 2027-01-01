@@ -1,0 +1,6 @@
+*.imgpkg
+/imager
+/target
+/dist
+/.blood
+.agents/

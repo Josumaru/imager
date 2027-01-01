@@ -1,0 +1,12 @@
+#!/bin/sh
+# Demo App — sample application packaged with Imager.
+set -eu
+
+GREET="Hello from Demo App! This application was installed via Imager."
+
+if command -v notify-send >/dev/null 2>&1; then
+    notify-send "Demo App" "$GREET" --icon=imager 2>/dev/null || true
+fi
+
+echo "$GREET"
+echo "Demo App is running. No sudo, no FUSE — installed cleanly by Imager."

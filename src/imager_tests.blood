@@ -1,0 +1,314 @@
+namespace imager
+
+test "detect_supported_formats" {
+    assert(detect_kind("Obsidian-1.7.AppImage") == .AppImage)
+    assert(detect_kind("code_1.90.deb") == .Deb)
+    assert(detect_kind("ripgrep.tar.gz") == .TarGz)
+    assert(detect_kind("app.tgz") == .TarGz)
+    assert(detect_kind("app.tar.xz") == .TarXz)
+    assert(detect_kind("app.tar.zst") == .TarZst)
+    assert(detect_kind("app.tar.bz2") == .TarBz2)
+    assert(detect_kind("app.zip") == .Zip)
+    assert(detect_kind("readme.txt") == .Unknown)
+}
+
+test "format_bytes_and_utf8_initial" {
+    assert(format_bytes(512) == "512 B")
+    assert(format_bytes(2048) == "2.0 KB")
+    assert(format_bytes(1_572_864) == "1.5 MB")
+    assert(format_bytes(18_446_744_073_709_551_615).ends_with(" GB"))
+    assert(app_initial("Éclair") == "É")
+    assert(app_initial("  ") == "A")
+    assert(app_initial("Demo") == "D")
+}
+
+test "desktop_parse_and_render" {
+    let raw = """
+[Desktop Entry]
+Type=Application
+Name=My Cool App
+Comment=Does cool things
+Exec="/usr/bin/cool-app" %U
+Icon=cool-app
+Categories=Development;Utility;
+X-AppImage-Version=2.3.4
+[Desktop Action New]
+Name=Ignored Action Name
+"""
+    let meta = parse_desktop(raw)
+    assert(meta.name == "My Cool App")
+    assert(meta.summary == "Does cool things")
+    assert(first_exec_token(meta.exec) == "/usr/bin/cool-app")
+    assert(meta.icon == "cool-app")
+    assert(meta.version == "2.3.4")
+
+    let rec = AppRecord {
+        id: "local.imager.cool-app"
+        name: "Cool App"
+        cmd_name: "cool-app"
+        version: "2.3.4"
+        summary: "Does cool things"
+        categories: "Utility;"
+        source_kind: "tar.gz"
+        install_dir: "/tmp/Cool App"
+        exec_path: "/tmp/Cool App/cool-app"
+        icon_file: "/tmp/icons/cool.svg"
+    }
+    let rendered = render_desktop(rec)
+    assert(rendered.contains("Name=Cool App\n"))
+    assert(rendered.contains("Icon=/tmp/icons/cool.svg\n"))
+    assert(rendered.contains("Exec=\"/tmp/Cool App/cool-app\"\n"))
+}
+
+test "validation_rejects_control_chars_and_bad_cmds" {
+    assert((try validate_app_name("Evil\nExec=sh -c id")).is_err())
+    assert((try validate_app_name("../escape")).is_err())
+    assert((try validate_app_name("   ")).is_err())
+    assert((try validate_app_name("Valid App")).is_ok())
+    assert(!is_valid_cmd_name("-bad"))
+    assert(!is_valid_cmd_name("has space"))
+    assert(!is_valid_cmd_name("a/b"))
+    assert(is_valid_cmd_name("my-app_2"))
+    assert(!is_valid_categories("Utility\nExec=evil"))
+    assert(is_valid_categories("Development;Utility;"))
+}
+
+test "slugify_and_filename_cleanup" {
+    assert(slugify_token("My Cool App 2.0!") == "my-cool-app-2-0")
+    assert(clean_app_name_from_filename("My_Cool_App.AppImage") == "My Cool App")
+    assert(clean_app_name_from_filename("hello-world.tar.gz") == "hello-world".replace("-", " "))
+}
+
+test "lifecycle_targz_install_rename_cmd_icon_uninstall" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("imager-mgr-")?
+        defer { let _ = try tmp.close() }
+
+        let src = std.path.join(tmp.path(), "src/DemoApp")
+        std.sys.Fs.make_dir_all(src)?
+        let run_path = std.path.join(src, "demo-app")
+        std.sys.write_text(run_path, "#!/bin/sh\necho ok\n")?
+        let chmod = std.sys.command("chmod")
+        chmod.args.push("+x")
+        chmod.args.push(run_path)
+        let _ = std.sys.Process.run_status(chmod)?
+
+        std.sys.write_text(std.path.join(src, "icon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")?
+        std.sys.write_text(std.path.join(src, "demo.desktop"), "[Desktop Entry]\nType=Application\nName=Demo App\nExec=demo-app\nIcon=icon\nCategories=Utility;\n")?
+
+        let archive = std.path.join(tmp.path(), "DemoApp.tar.gz")
+        let tar_cmd = std.sys.command("tar")
+        tar_cmd.args.push("-czf")
+        tar_cmd.args.push(archive.clone())
+        tar_cmd.args.push("-C")
+        tar_cmd.args.push(std.path.join(tmp.path(), "src"))
+        tar_cmd.args.push("DemoApp")
+        let _ = std.sys.Process.run_status(tar_cmd)?
+
+        let paths = ManagerPaths {
+            apps_dir: std.path.join(tmp.path(), "Applications")
+            bin_dir: std.path.join(tmp.path(), "bin")
+            desktop_dir: std.path.join(tmp.path(), "desktop")
+            icons_dir: std.path.join(tmp.path(), "icons")
+        }
+
+        let rec = install_from_file(archive, false, paths)?
+        assert(rec.name == "Demo App")
+        assert(rec.cmd_name == "demo-app")
+        assert(rec.size_bytes > 0)
+        assert(rec.source_name == "DemoApp.tar.gz")
+        assert((std.sys.Fs.exists(rec.desktop_file) ?? false))
+        assert((std.sys.Fs.exists(rec.bin_link) ?? false))
+        assert((std.sys.Fs.exists(rec.icon_file) ?? false))
+
+        // Rename updates launcher .desktop file.
+        let renamed = rename_app(rec.id, "Super Demo", paths)?
+        assert(renamed.name == "Super Demo")
+        let dtxt = std.sys.Fs.read_text(renamed.desktop_file)?
+        assert(dtxt.contains("Name=Super Demo\n"))
+
+        // Update PATH command replaces symlink.
+        let recmd = set_app_command(rec.id, "sdemo", paths)?
+        assert(recmd.cmd_name == "sdemo")
+        assert((std.sys.Fs.exists(std.path.join(paths.bin_dir, "sdemo")) ?? false))
+        assert(!(std.sys.Fs.exists(std.path.join(paths.bin_dir, "demo-app")) ?? false))
+
+        // Setting a nonexistent/invalid icon must fail and preserve the existing icon.
+        let bad_icon_res = try set_app_icon(rec.id, std.path.join(tmp.path(), "missing.png"), paths)
+        assert(bad_icon_res.is_err())
+        assert((std.sys.Fs.exists(rec.icon_file) ?? false))
+
+        // Remove icon resets to default system icon.
+        let no_icon = remove_app_icon(rec.id, paths)?
+        assert(no_icon.icon_file.is_empty())
+        let dtxt2 = std.sys.Fs.read_text(no_icon.desktop_file)?
+        assert(dtxt2.contains("Icon=application-x-executable\n"))
+
+        // Set custom icon installs new icon and updates .desktop.
+        let custom_svg = std.path.join(tmp.path(), "custom.svg")
+        std.sys.write_text(custom_svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")?
+        let with_icon = set_app_icon(rec.id, custom_svg, paths)?
+        assert(!with_icon.icon_file.is_empty())
+        assert((std.sys.Fs.exists(with_icon.icon_file) ?? false))
+
+        // Uninstall removes app, symlink, desktop entry, and icon.
+        let _ = uninstall_app(rec.id, paths)?
+        assert(list_apps(paths).is_empty())
+        assert(!(std.sys.Fs.exists(std.path.join(paths.bin_dir, "sdemo")) ?? false))
+        assert(!(std.sys.Fs.exists(with_icon.desktop_file) ?? false))
+        assert(!(std.sys.Fs.exists(with_icon.icon_file) ?? false))
+    }
+}
+
+test "scan_is_idempotent_and_uninstall_guards_outside_dir" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("imager-scan-")?
+        defer { let _ = try tmp.close() }
+
+        let paths = ManagerPaths {
+            apps_dir: std.path.join(tmp.path(), "Applications")
+            bin_dir: std.path.join(tmp.path(), "bin")
+            desktop_dir: std.path.join(tmp.path(), "desktop")
+            icons_dir: std.path.join(tmp.path(), "icons")
+        }
+        std.sys.Fs.make_dir_all(paths.apps_dir)?
+
+        // Build a valid tar.gz dropped inside ~/Applications.
+        let src = std.path.join(tmp.path(), "stage/ScanApp")
+        std.sys.Fs.make_dir_all(src)?
+        let bin = std.path.join(src, "scan-app")
+        std.sys.write_text(bin, "#!/bin/sh\necho hi\n")?
+        let chmod = std.sys.command("chmod")
+        chmod.args.push("+x")
+        chmod.args.push(bin)
+        let _ = std.sys.Process.run_status(chmod)?
+
+        let dropped = std.path.join(paths.apps_dir, "ScanApp.tar.gz")
+        let tar_cmd = std.sys.command("tar")
+        tar_cmd.args.push("-czf")
+        tar_cmd.args.push(dropped)
+        tar_cmd.args.push("-C")
+        tar_cmd.args.push(std.path.join(tmp.path(), "stage"))
+        tar_cmd.args.push("ScanApp")
+        let _ = std.sys.Process.run_status(tar_cmd)?
+
+        let n1 = scan_applications_folder(paths)?
+        assert(n1 == 1)
+        let apps = list_apps(paths)
+        assert(apps.len() == 1)
+        let _ = rename_app(apps[0].id, "Renamed Scan App", paths)?
+
+        // Second scan must skip already-imported archive and preserve custom name.
+        let n2 = scan_applications_folder(paths)?
+        assert(n2 == 0)
+        assert(find_app(apps[0].id, paths)?.name == "Renamed Scan App")
+
+        // Tampered marker with exec_path outside bad_dir must be ignored by list_apps and never delete outside.
+        let outside = std.path.join(tmp.path(), "do-not-delete")
+        std.sys.Fs.make_dir_all(outside)?
+        assert((try uninstall_app("missing-id", paths)).is_err())
+        let bad_dir = std.path.join(paths.apps_dir, "Tampered")
+        std.sys.Fs.make_dir_all(bad_dir)?
+        let bad_rec = AppRecord {
+            id: "local.imager.tampered"
+            name: "Tampered"
+            cmd_name: "tampered"
+            install_dir: outside.clone()
+            exec_path: std.path.join(outside, "bin")
+        }
+        std.sys.write_text(std.path.join(bad_dir, MARKER_FILE), std.json.encode(bad_rec))?
+        assert((try uninstall_app("local.imager.tampered", paths)).is_err())
+        assert((std.sys.Fs.exists(outside) ?? false))
+    }
+}
+
+test "sanitize_dir_name_handles_traversal" {
+    assert(sanitize_dir_name("..") == "App")
+    assert(sanitize_dir_name(".") == "App")
+    assert(sanitize_dir_name(".hidden") == "hidden")
+    assert(sanitize_dir_name("   ") == "App")
+    assert(sanitize_dir_name("foo/bar\\baz") == "foo-bar-baz")
+    assert((try validate_app_name(".hidden")).is_err())
+    assert(sanitize_desktop_val("Hi\x1b[31m\nWorld\t!") == "Hi [31m World !")
+}
+
+test "security_guards_marker_symlink_and_xdg_empty" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("imager-sec-")?
+        defer { let _ = try tmp.close() }
+
+        let paths = ManagerPaths {
+            apps_dir: std.path.join(tmp.path(), "Applications")
+            bin_dir: std.path.join(tmp.path(), "bin")
+            desktop_dir: std.path.join(tmp.path(), "desktop")
+            icons_dir: std.path.join(tmp.path(), "icons")
+        }
+        std.sys.Fs.make_dir_all(paths.apps_dir)?
+        std.sys.Fs.make_dir_all(paths.bin_dir)?
+        std.sys.Fs.make_dir_all(paths.desktop_dir)?
+
+        // 1. Tampered marker pointing exec_path or desktop_file outside owned dirs must be ignored.
+        let victim = std.path.join(tmp.path(), "victim.desktop")
+        std.sys.write_text(victim, "keep me")?
+        let evil_dir = std.path.join(paths.apps_dir, "EvilApp")
+        std.sys.Fs.make_dir_all(evil_dir)?
+        let evil_rec = AppRecord {
+            id: "local.imager.evil"
+            name: "EvilApp"
+            cmd_name: "evil"
+            install_dir: evil_dir.clone()
+            exec_path: "/bin/sh"
+            desktop_file: victim.clone()
+        }
+        std.sys.write_text(std.path.join(evil_dir, MARKER_FILE), std.json.encode(evil_rec))?
+        assert(list_apps(paths).is_empty())
+        assert((std.sys.Fs.exists(victim) ?? false))
+
+        // 2. Unrelated symlink in bin_dir must NOT be clobbered by set_app_command.
+        let foreign_target = std.path.join(tmp.path(), "foreign-tool")
+        std.sys.write_text(foreign_target, "#!/bin/sh\necho foreign\n")?
+        let foreign_link = std.path.join(paths.bin_dir, "taken-cmd")
+        std.sys.Fs.symlink(foreign_target, foreign_link)?
+
+        let src = std.path.join(tmp.path(), "src/GoodApp")
+        std.sys.Fs.make_dir_all(src)?
+        let run_path = std.path.join(src, "good-app")
+        std.sys.write_text(run_path, "#!/bin/sh\necho good\n")?
+        let chmod = std.sys.command("chmod")
+        chmod.args.push("+x")
+        chmod.args.push(run_path)
+        let _ = std.sys.Process.run_status(chmod)?
+
+        let archive = std.path.join(tmp.path(), "GoodApp.tar.gz")
+        let tar_cmd = std.sys.command("tar")
+        tar_cmd.args.push("-czf")
+        tar_cmd.args.push(archive.clone())
+        tar_cmd.args.push("-C")
+        tar_cmd.args.push(std.path.join(tmp.path(), "src"))
+        tar_cmd.args.push("GoodApp")
+        let _ = std.sys.Process.run_status(tar_cmd)?
+
+        let rec = install_from_file(archive, false, paths)?
+        let clobber = try set_app_command(rec.id, "taken-cmd", paths)
+        assert(clobber.is_err())
+        assert(std.sys.Fs.read_link(foreign_link)? == foreign_target)
+
+        // 3. Same-path set_app_icon succeeds when icon already lives at destination.
+        let svg_src = std.path.join(tmp.path(), "icon.svg")
+        std.sys.write_text(svg_src, "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")?
+        let with_icon = set_app_icon(rec.id, svg_src, paths)?
+        let same_icon = set_app_icon(rec.id, with_icon.icon_file, paths)?
+        assert(same_icon.icon_file == with_icon.icon_file)
+    }
+}
+
+test "render_watch_systemd_units" {
+    let p = render_watch_path_unit("/tmp/My Apps")
+    assert(p.contains("PathChanged=/tmp/My Apps\n"))
+    assert(p.contains("Unit=imager-watch.service\n"))
+    let s = render_watch_service_unit("/tmp/my bin/imager")
+    assert(s.contains("Type=oneshot\n"))
+    assert(s.contains("ExecStart=\"/tmp/my bin/imager\" scan --wait --notify\n"))
+    let esc = render_watch_path_unit("/tmp/100%\nEvil")
+    assert(esc.contains("PathChanged=/tmp/100%% Evil\n"))
+}

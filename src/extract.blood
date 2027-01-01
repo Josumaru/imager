@@ -1,0 +1,570 @@
+namespace imager
+
+pub struct DiscoveredApp {
+    pub root_dir: str
+    pub name: str
+    pub cmd_name: str
+    pub version: str
+    pub summary: str
+    pub categories: str
+    pub exec_path: str
+    pub icon_path: str
+}
+
+fn run_exit_code(out: std.sys.Output) -> i32 {
+    match out.status {
+        .Code { code } => code.to_i32()
+        .Signal { number } => -number.to_i32()
+        .Unknown => -1
+    }
+}
+
+fn tool_exists(name: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push("command -v \"$1\" >/dev/null 2>&1")
+    cmd.args.push("imager-check")
+    cmd.args.push(name.clone())
+    let res = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return false
+    }
+    run_exit_code(res) == 0
+}
+
+fn run_in_dir(program: str, args: [str], cwd: str) -> i32
+    needs { std.sys.Process }
+    fails { AppError }
+{
+    let cmd = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        e => fail .ExtractFailed { msg: "failed to run $program: $e" }
+    }
+    run_exit_code(out)
+}
+
+fn abs_path(path: str) -> str needs { std.sys.Env, std.sys.Process } {
+    if std.path.is_abs(path) {
+        return path.clone()
+    }
+    let pwd_cmd = std.sys.command("pwd")
+    let out = std.sys.Process.run_status(pwd_cmd) catch {
+        std.sys.IoError { .. } => {
+            let .Some(env_pwd) = std.sys.Env.var("PWD") else {
+                return path.clone()
+            }
+            return std.path.join(env_pwd, path)
+        }
+    }
+    let cwd = out.stdout.trim()
+    if !cwd.is_empty() && run_exit_code(out) == 0 {
+        return std.path.join(cwd, path)
+    }
+    let .Some(env_pwd) = std.sys.Env.var("PWD") else {
+        return path.clone()
+    }
+    std.path.join(env_pwd, path)
+}
+
+fn ensure_exec_bit(path: str) needs { std.sys.Fs, std.sys.Process } {
+    // Never dereference a symlink when running chmod (could alter a host file outside install_dir).
+    let lst = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { .. } => return
+    }
+    if lst.kind != .File {
+        return
+    }
+    let cmd = std.sys.command("chmod")
+    cmd.args.push("+x")
+    cmd.args.push(path.clone())
+    let _ = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return
+    }
+}
+
+fn is_path_within(root: str, candidate: str) -> bool {
+    let clean_root = root.clone()
+    while clean_root.len() > 1 && clean_root.ends_with("/") {
+        clean_root = clean_root[0..clean_root.len() - 1].clone()
+    }
+    if candidate == clean_root {
+        return true
+    }
+    let prefix = "$clean_root/"
+    if !candidate.starts_with(prefix) {
+        return false
+    }
+    let rel = candidate[prefix.len()..candidate.len()].clone()
+    for seg in rel.split("/") {
+        if seg == ".." {
+            return false
+        }
+    }
+    true
+}
+
+fn symlink_stays_within(link_path: str, root_dir: str) -> bool needs { std.sys.Fs } {
+    let target = std.sys.Fs.read_link(link_path) catch {
+        std.sys.IoError { .. } => return false
+    }
+    if target.is_empty() {
+        return false
+    }
+    if std.path.is_abs(target) {
+        return is_path_within(root_dir, target)
+    }
+    let parent = std.path.parent(link_path) catch {
+        std.NotFound { .. } => return false
+    }
+    let joined = std.path.join(parent, target)
+    // Reject any relative target that traverses upward out of root_dir.
+    let root_norm = root_dir.clone()
+    while root_norm.len() > 1 && root_norm.ends_with("/") {
+        root_norm = root_norm[0..root_norm.len() - 1].clone()
+    }
+    let parts: Vec<str> = []
+    for seg in joined.split("/") {
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if !parts.is_empty() {
+                let _ = parts.pop() catch { std.NotFound { .. } => "" }
+            } else {
+                return false
+            }
+        } else {
+            parts.push(seg.clone())
+        }
+    }
+    let resolved = ""
+    for p in parts {
+        resolved.push("/$p")
+    }
+    if resolved.is_empty() {
+        resolved = "/"
+    }
+    is_path_within(root_norm, resolved)
+}
+
+fn is_wrapper_cmd(tok: str) -> bool {
+    let l = std.text.lower(tok)
+    l == "env" || l == "sh" || l == "bash" || l == "dash" || l == "flatpak" || l == "snap" || l == "pkexec" || l == "sudo"
+}
+
+pub fn dir_size_bytes(root: str) -> u64 needs { std.sys.Fs } {
+    let entries = std.fs_ops.walk_dir(root) catch {
+        std.sys.IoError { .. } => return 0
+    }
+    let total: u64 = 0
+    for e in entries {
+        if e.is_dir {
+            continue
+        }
+        let st = std.sys.Fs.lstat(e.path) catch {
+            std.sys.IoError { .. } => continue
+        }
+        if st.kind == .File {
+            total += st.len
+        }
+    }
+    total
+}
+
+fn unwrap_single_top_dir(staging_dir: str) -> str needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(staging_dir) catch {
+        std.sys.IoError { .. } => return staging_dir.clone()
+    }
+    let visible_dirs: Vec<str> = []
+    let visible_files: u64 = 0
+    for e in entries {
+        if e.name.starts_with(".") {
+            continue
+        }
+        let full = std.path.join(staging_dir, e.name)
+        let st = std.sys.Fs.lstat(full) catch {
+            std.sys.IoError { .. } => continue
+        }
+        if st.kind == .Dir {
+            visible_dirs.push(full)
+        } else {
+            visible_files += 1
+        }
+    }
+    if visible_files == 0 && visible_dirs.len() == 1 {
+        let only = visible_dirs[0].clone()
+        // Avoid flattening Linux FHS roots like usr/ from .deb packages.
+        let base = std.path.file_name(only) catch {
+            std.NotFound { .. } => ""
+        }
+        if base != "usr" && base != "opt" && base != "bin" && base != "lib" {
+            return only
+        }
+    }
+    staging_dir.clone()
+}
+
+pub fn extract_package(pkg_path: str, kind: PackageKind, staging_dir: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { AppError }
+{
+    let src = abs_path(pkg_path)
+    let src_exists = std.sys.Fs.exists(src) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    if !src_exists {
+        fail .InvalidInput { msg: "file not found: $src" }
+    }
+
+    match kind {
+        .Unknown => fail .UnsupportedFormat { path: src }
+        .AppImage => {
+            let copied = std.path.join(staging_dir, "app.AppImage")
+            let _ = std.sys.Fs.copy_file(src, copied) catch {
+                e => fail .Io { msg: "failed to copy AppImage: $e" }
+            }
+            ensure_exec_bit(copied.clone())
+
+            let rc = run_in_dir(copied, ["--appimage-extract"], staging_dir) catch {
+                AppError.ExtractFailed { .. } | AppError.Io { .. } => -1
+                other => fail other
+            }
+            if rc == 0 {
+                let sq = std.path.join(staging_dir, "squashfs-root")
+                let sq_ok = std.sys.Fs.exists(sq) catch { std.sys.IoError { .. } => false }
+                if sq_ok {
+                    // Remove the copied AppImage wrapper once extracted so we don't store it twice.
+                    let _ = try std.sys.Fs.remove(copied)
+                    return
+                }
+            }
+            // Fallback: 7z can extract squashfs payloads directly without FUSE or running the binary.
+            if tool_exists("7z") {
+                let rc7 = run_in_dir("7z", ["x", "-y", "-o$staging_dir", src], staging_dir)?
+                if rc7 == 0 {
+                    let _ = try std.sys.Fs.remove(copied)
+                    let apprun = std.path.join(staging_dir, "AppRun")
+                    if (std.sys.Fs.exists(apprun) ?? false) {
+                        ensure_exec_bit(apprun)
+                    }
+                    return
+                }
+            }
+            // Last resort: keep portable AppImage itself (runs directly on FUSE-enabled systems).
+        }
+        .Deb => {
+            if !tool_exists("ar") {
+                fail .MissingTool { tool: "ar", hint: "install binutils" }
+            }
+            if !tool_exists("tar") {
+                fail .MissingTool { tool: "tar", hint: "install tar" }
+            }
+            let deb_tmp = std.path.join(staging_dir, ".deb-parts")
+            std.sys.Fs.create_dir_mode(deb_tmp, 448) catch {
+                e => fail .Io { msg: "$e" }
+            }
+            let rc_ar = run_in_dir("ar", ["x", src], deb_tmp)?
+            if rc_ar != 0 {
+                fail .ExtractFailed { msg: "ar failed extracting .deb (exit $rc_ar)" }
+            }
+            let parts = std.sys.Fs.list(deb_tmp) catch {
+                e => fail .Io { msg: "$e" }
+            }
+            let data_tar = ""
+            for p in parts {
+                if p.name.starts_with("data.tar") {
+                    data_tar = std.path.join(deb_tmp, p.name)
+                    break
+                }
+            }
+            if data_tar.is_empty() {
+                fail .ExtractFailed { msg: "no data.tar.* archive found inside .deb" }
+            }
+            let rc_tar = run_in_dir("tar", ["-xf", data_tar.clone(), "-C", staging_dir.clone()], staging_dir)?
+            if rc_tar != 0 {
+                fail .ExtractFailed { msg: "tar failed extracting $data_tar (exit $rc_tar)" }
+            }
+            let _ = try std.sys.Fs.remove_tree(deb_tmp)
+        }
+        .TarGz | .TarXz | .TarZst | .TarBz2 => {
+            if !tool_exists("tar") {
+                fail .MissingTool { tool: "tar", hint: "install tar" }
+            }
+            let rc = run_in_dir("tar", ["-xf", src.clone(), "-C", staging_dir.clone()], staging_dir)?
+            if rc != 0 {
+                fail .ExtractFailed { msg: "tar failed extracting $src (exit $rc)" }
+            }
+        }
+        .Zip => {
+            if tool_exists("7z") {
+                let rc = run_in_dir("7z", ["x", "-y", "-o$staging_dir", src.clone()], staging_dir)?
+                if rc != 0 {
+                    fail .ExtractFailed { msg: "7z failed extracting $src (exit $rc)" }
+                }
+            } else if tool_exists("unzip") {
+                let rc = run_in_dir("unzip", ["-q", "-o", src.clone(), "-d", staging_dir.clone()], staging_dir)?
+                if rc != 0 {
+                    fail .ExtractFailed { msg: "unzip failed extracting $src (exit $rc)" }
+                }
+            } else {
+                fail .MissingTool { tool: "7z or unzip", hint: "install p7zip or unzip" }
+            }
+        }
+    }
+}
+
+struct ExecHints {
+    root_dir: str
+    exec_hint: str
+    name_slug: str
+}
+
+fn score_icon_candidate(path: str, hint_stem: str) -> i64 {
+    let ext = icon_ext(path)
+    if ext.is_empty() {
+        return -1
+    }
+    let lower = std.text.lower(path)
+    let fname = std.path.file_name(path) catch { std.NotFound { .. } => "" }
+    let f_lower = std.text.lower(fname)
+    let score: i64 = 10
+
+    if !hint_stem.is_empty() && f_lower.contains(hint_stem) {
+        score += 200
+    }
+    if lower.contains("/icons/hicolor/") || lower.contains("/pixmaps/") {
+        score += 40
+    }
+    if ext == "svg" {
+        score += 60
+    } else if ext == "png" {
+        score += 30
+        if lower.contains("512x512") || lower.contains("512") {
+            score += 25
+        } else if lower.contains("256x256") || lower.contains("256") {
+            score += 22
+        } else if lower.contains("128x128") || lower.contains("128") {
+            score += 18
+        } else if lower.contains("64x64") {
+            score += 10
+        } else if lower.contains("16x16") {
+            score -= 10
+        }
+    } else if ext == "ico" {
+        score += 15
+    }
+    if lower.contains("uninstall") || lower.contains("crash") || lower.contains("tray") {
+        score -= 50
+    }
+    score
+}
+
+fn score_desktop_file(path: str, root_dir: str) -> i64 {
+    let lower = std.text.lower(path)
+    let score: i64 = 10
+    if lower.contains("/share/applications/") {
+        score += 50
+    }
+    let parent = std.path.parent(path) catch { std.NotFound { .. } => "" }
+    if parent == root_dir {
+        score += 80
+    }
+    if lower.contains("url-handler") || lower.contains("uninstall") {
+        score -= 40
+    }
+    score
+}
+
+fn score_exec_candidate(path: str, hints: ExecHints) -> i64 {
+    let fname = std.path.file_name(path) catch { std.NotFound { .. } => return -1 }
+    let f_lower = std.text.lower(fname)
+    if f_lower.ends_with(".so") || f_lower.contains(".so.") || f_lower.ends_with(".desktop") {
+        return -1
+    }
+    if f_lower.ends_with(".png") || f_lower.ends_with(".svg") || f_lower.ends_with(".txt") || f_lower.ends_with(".md") || f_lower.ends_with(".json") {
+        return -1
+    }
+    if f_lower == "chrome-sandbox" || f_lower == "chrome_crashpad_handler" || f_lower == "crashpad_handler" {
+        return -1
+    }
+    let score: i64 = 10
+    let lower = std.text.lower(path)
+    if fname == "AppRun" {
+        score += 150
+    }
+    if !hints.exec_hint.is_empty() && f_lower == std.text.lower(hints.exec_hint) {
+        score += 200
+    }
+    if !hints.name_slug.is_empty() && f_lower == hints.name_slug {
+        score += 120
+    }
+    if lower.contains("/usr/bin/") || lower.contains("/bin/") {
+        score += 70
+    }
+    let parent = std.path.parent(path) catch { std.NotFound { .. } => "" }
+    if parent == hints.root_dir {
+        score += 50
+    }
+    if lower.ends_with(".appimage") {
+        score += 100
+    }
+    if lower.contains("/lib/") || lower.contains("/libexec/") || lower.contains("/resources/") {
+        score -= 40
+    }
+    score
+}
+
+pub fn discover_app(staging_dir: str, source_path: str) -> DiscoveredApp
+    needs { std.sys.Fs }
+    fails { AppError }
+{
+    let sq = std.path.join(staging_dir, "squashfs-root")
+    let root_dir = if (std.sys.Fs.exists(sq) ?? false) {
+        sq
+    } else {
+        unwrap_single_top_dir(staging_dir)
+    }
+
+    let src_filename = std.path.file_name(source_path) catch { std.NotFound { .. } => "app" }
+    let fallback_name = clean_app_name_from_filename(src_filename)
+    let entries = std.fs_ops.walk_dir(root_dir) catch {
+        e => fail .Io { msg: "$e" }
+    }
+
+    let best_desktop = ""
+    let best_desktop_score: i64 = -1
+    for entry in entries {
+        if entry.is_dir || !entry.path.ends_with(".desktop") {
+            continue
+        }
+        let s = score_desktop_file(entry.path, root_dir)
+        if s > best_desktop_score {
+            best_desktop_score = s
+            best_desktop = entry.path.clone()
+        }
+    }
+
+    let meta = DesktopMeta {}
+    if !best_desktop.is_empty() {
+        let txt = std.sys.Fs.read_text(best_desktop) catch {
+            std.sys.IoError { .. } => ""
+            std.Malformed { .. } => ""
+        }
+        if !txt.is_empty() {
+            meta = parse_desktop(txt)
+        }
+    }
+
+    let app_name = sanitize_dir_name(
+        if !meta.name.is_empty() && !has_control_chars(meta.name) {
+            meta.name
+        } else {
+            fallback_name
+        }
+    )
+    let name_slug = slugify_token(app_name)
+    let exec_hint = ""
+    if !meta.exec.is_empty() {
+        let tok = first_exec_token(meta.exec)
+        let base_tok = std.path.file_name(tok) catch { std.NotFound { .. } => tok }
+        if !is_wrapper_cmd(base_tok) {
+            exec_hint = base_tok
+        }
+    }
+    let hints = ExecHints {
+        root_dir: root_dir.clone()
+        exec_hint: exec_hint.clone()
+        name_slug: name_slug.clone()
+    }
+
+    let best_exec = ""
+    let best_exec_score: i64 = -1
+    for entry in entries {
+        if entry.is_dir {
+            continue
+        }
+        let lst = std.sys.Fs.lstat(entry.path) catch { std.sys.IoError { .. } => continue }
+        let mode: u16 = 0
+        if lst.kind == .File {
+            mode = lst.mode
+        } else if lst.kind == .Symlink {
+            if !symlink_stays_within(entry.path, root_dir) {
+                continue
+            }
+            let st = std.sys.Fs.stat(entry.path) catch { std.sys.IoError { .. } => continue }
+            if st.kind != .File {
+                continue
+            }
+            mode = st.mode
+        } else {
+            continue
+        }
+        let is_exec = (mode & 73) != 0
+        let fname = std.path.file_name(entry.path) catch { std.NotFound { .. } => "" }
+        let looks_like_app = fname == "AppRun" || std.text.lower(entry.path).ends_with(".appimage")
+        if !is_exec && !looks_like_app {
+            continue
+        }
+        let s = score_exec_candidate(entry.path, hints)
+        if s > best_exec_score {
+            best_exec_score = s
+            best_exec = entry.path.clone()
+        }
+    }
+
+    if best_exec.is_empty() {
+        fail .NoExecutable { path: source_path.clone() }
+    }
+
+    let raw_icon_hint = std.text.lower(meta.icon)
+    let icon_hint = if raw_icon_hint.contains("/") {
+        let base_icon = std.path.file_name(raw_icon_hint) catch { std.NotFound { .. } => "" }
+        if base_icon.is_empty() { name_slug.clone() } else { base_icon }
+    } else if raw_icon_hint.is_empty() {
+        name_slug.clone()
+    } else {
+        raw_icon_hint
+    }
+    let best_icon = ""
+    let best_icon_score: i64 = -1
+    for entry in entries {
+        if entry.is_dir {
+            continue
+        }
+        let lst = std.sys.Fs.lstat(entry.path) catch { std.sys.IoError { .. } => continue }
+        if lst.kind != .File {
+            continue
+        }
+        let s = score_icon_candidate(entry.path, icon_hint)
+        if s > best_icon_score {
+            best_icon_score = s
+            best_icon = entry.path.clone()
+        }
+    }
+
+    let cmd_name = if !exec_hint.is_empty() && exec_hint != "AppRun" && is_valid_cmd_name(std.text.lower(exec_hint)) {
+        std.text.lower(exec_hint)
+    } else {
+        name_slug.clone()
+    }
+
+    let cats = if !meta.categories.is_empty() {
+        sanitize_categories(meta.categories)
+    } else {
+        "Utility;"
+    }
+
+    DiscoveredApp {
+        root_dir: root_dir
+        name: app_name
+        cmd_name: cmd_name
+        version: if meta.version.is_empty() { "1.0.0" } else { meta.version }
+        summary: meta.summary
+        categories: cats
+        exec_path: best_exec
+        icon_path: best_icon
+    }
+}
