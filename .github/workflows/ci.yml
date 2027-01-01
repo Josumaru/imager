@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.30"
+  BLOOD_SHA256: "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
+  WGPU_VERSION: "v29.0.1.1"
+  WGPU_SHA256: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
+
+jobs:
+  imager:
+    name: Blood checks & runtime verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 \
+            binutils \
+            tar \
+            p7zip-full \
+            unzip \
+            curl \
+            patchelf \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-randr0-dev \
+            libxkbcommon-dev \
+            libfreetype-dev \
+            libharfbuzz-dev \
+            libfontconfig-dev
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+          key: blood-${{ runner.os }}-x86_64-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_SHA256 }}
+
+      - name: Install Blood toolchain
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}" -o "$tmp/$archive"
+          echo "${BLOOD_SHA256}  $tmp/$archive" | sha256sum -c -
+          tc="$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          mkdir -p "$HOME/.blood/bin" "$tc"
+          tar -xzf "$tmp/$archive" -C "$tc"
+          test -x "$tc/blood"
+          test -s "$tc/std-store/sysroot.k2"
+          ln -sfn "toolchains/v${BLOOD_VERSION}" "$HOME/.blood/default"
+          ln -sfn "$tc/blood" "$HOME/.blood/bin/blood"
+
+      - name: Cache wgpu-native
+        id: cache-wgpu
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/wgpu-native
+          key: wgpu-native-${{ runner.os }}-x86_64-${{ env.WGPU_VERSION }}-${{ env.WGPU_SHA256 }}
+
+      - name: Install wgpu-native
+        if: steps.cache-wgpu.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip" -o "$tmp/wgpu.zip"
+          echo "${WGPU_SHA256}  $tmp/wgpu.zip" | sha256sum -c -
+          prefix="$HOME/.local/wgpu-native"
+          mkdir -p "$prefix/bin"
+          unzip -q "$tmp/wgpu.zip" -d "$prefix"
+          cat > "$prefix/bin/wgpu-clang" <<'EOF'
+          #!/bin/sh
+          prefix="$HOME/.local/wgpu-native"
+          exec clang-19 -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"
+          EOF
+          chmod +x "$prefix/bin/wgpu-clang"
+
+      - name: Run Slop-to-Gold rules, blood check & blood test
+        run: ./scripts/check-rules.sh
+
+      - name: Run sandboxed runtime verification
+        run: ./scripts/verify-imager.sh
+
+  web:
+    name: Web lint & build
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run lint
+
+      - name: Production build
+        run: bun run build
