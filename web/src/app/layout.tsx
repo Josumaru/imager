@@ -1,24 +1,27 @@
 import type { Metadata, Viewport } from "next";
-import { Plus_Jakarta_Sans, Caveat, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
-const jakarta = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
+const jakarta = localFont({
+  src: "../assets/fonts/PlusJakartaSans-Variable.woff2",
+  weight: "400 800",
+  style: "normal",
   variable: "--font-jakarta",
   display: "swap",
 });
 
-const caveat = Caveat({
-  subsets: ["latin"],
-  weight: ["500", "600", "700"],
+const caveat = localFont({
+  src: "../assets/fonts/Caveat-Variable.woff2",
+  weight: "500 700",
+  style: "normal",
   variable: "--font-caveat",
   display: "swap",
 });
 
-const jetbrains = JetBrains_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500"],
+const jetbrains = localFont({
+  src: "../assets/fonts/JetBrainsMono-Variable.woff2",
+  weight: "400 700",
+  style: "normal",
   variable: "--font-jetbrains",
   display: "swap",
 });
