@@ -312,3 +312,19 @@ test "render_watch_systemd_units" {
     let esc = render_watch_path_unit("/tmp/100%\nEvil")
     assert(esc.contains("PathChanged=/tmp/100%% Evil\n"))
 }
+
+test "cli_completions_and_ansi" {
+    let bash = render_completions("bash")
+    assert(bash.contains("complete -F _imager imager"))
+    assert(bash.contains("imager list --ids"))
+    let zsh = render_completions("zsh")
+    assert(zsh.contains("#compdef imager"))
+    assert(zsh.contains("enable-watch"))
+    let fish = render_completions("fish")
+    assert(fish.contains("complete -c imager"))
+    assert(render_completions("powershell").is_empty())
+
+    assert(c_lime(false, "ok") == "ok")
+    let colored = c_lime(true, "ok")
+    assert(colored.len() > 2 && colored.contains("ok"))
+}

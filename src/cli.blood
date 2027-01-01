@@ -1,0 +1,263 @@
+namespace imager
+
+pub const CLI_VERSION: str = "0.2.0"
+
+pub fn esc_seq(code: str) -> str {
+    let s = ""
+    s.push_byte(27)
+    s.push("[")
+    s.push(code)
+    s.push("m")
+    s
+}
+
+pub fn paint(use_color: bool, code: str, text: str) -> str {
+    if !use_color {
+        return text.clone()
+    }
+    "${esc_seq(code)}$text${esc_seq("0")}"
+}
+
+pub fn c_lime(use_color: bool, text: str) -> str {
+    paint(use_color, "38;5;190", text)
+}
+
+pub fn c_lime_bold(use_color: bool, text: str) -> str {
+    paint(use_color, "1;38;5;190", text)
+}
+
+pub fn c_blue(use_color: bool, text: str) -> str {
+    paint(use_color, "38;5;69", text)
+}
+
+pub fn c_orange(use_color: bool, text: str) -> str {
+    paint(use_color, "38;5;208", text)
+}
+
+pub fn c_sage(use_color: bool, text: str) -> str {
+    paint(use_color, "38;5;114", text)
+}
+
+pub fn c_red(use_color: bool, text: str) -> str {
+    paint(use_color, "1;38;5;203", text)
+}
+
+pub fn c_bold(use_color: bool, text: str) -> str {
+    paint(use_color, "1", text)
+}
+
+pub fn c_dim(use_color: bool, text: str) -> str {
+    paint(use_color, "2", text)
+}
+
+pub fn c_badge(use_color: bool, text: str) -> str {
+    paint(use_color, "1;38;5;233;48;5;190", " $text ")
+}
+
+pub fn render_bash_completions() -> str {
+    r#"# bash completion for imager
+_imager() {
+  local cur prev words cword
+  if declare -F _init_completion >/dev/null 2>&1; then
+    _init_completion || return
+  else
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+    cword=$COMP_CWORD
+  fi
+
+  local cmds="gui add scan enable-watch disable-watch watch-status list rename set-cmd set-icon remove-icon uninstall register-self completions help"
+
+  if [ "$cword" -eq 1 ]; then
+    if [[ "$cur" == -* ]]; then
+      COMPREPLY=( $(compgen -W "-h --help -v --version" -- "$cur") )
+    else
+      COMPREPLY=( $(compgen -W "$cmds" -- "$cur") )
+    fi
+    return
+  fi
+
+  local cmd="${COMP_WORDS[1]}"
+  case "$cmd" in
+    add)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--overwrite" -- "$cur") )
+      else
+        local IFS=$'\n'
+        COMPREPLY=( $(compgen -d -- "$cur") $(compgen -f -X '!*.@(AppImage|appimage|deb|tar.gz|tgz|tar.xz|txz|tar.zst|tzst|tar.bz2|tbz2|zip)' -- "$cur") )
+        compopt -o filenames 2>/dev/null || true
+      fi
+      ;;
+    scan)
+      COMPREPLY=( $(compgen -W "--wait --notify" -- "$cur") )
+      ;;
+    list)
+      COMPREPLY=( $(compgen -W "--json --ids" -- "$cur") )
+      ;;
+    completions)
+      COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
+      ;;
+    rename|set-cmd|remove-icon|uninstall)
+      if [ "$cword" -eq 2 ]; then
+        local apps
+        apps="$(imager list --ids 2>/dev/null || true)"
+        COMPREPLY=( $(compgen -W "$apps" -- "$cur") )
+      fi
+      ;;
+    set-icon)
+      if [ "$cword" -eq 2 ]; then
+        local apps
+        apps="$(imager list --ids 2>/dev/null || true)"
+        COMPREPLY=( $(compgen -W "$apps" -- "$cur") )
+      else
+        local IFS=$'\n'
+        COMPREPLY=( $(compgen -d -- "$cur") $(compgen -f -X '!*.@(svg|svgz|png|jpg|jpeg|ico)' -- "$cur") )
+        compopt -o filenames 2>/dev/null || true
+      fi
+      ;;
+  esac
+}
+complete -F _imager imager
+"#
+}
+
+pub fn render_zsh_completions() -> str {
+    r#"#compdef imager
+
+_imager_apps() {
+  local -a apps
+  apps=(${(f)"$(imager list --ids 2>/dev/null)"})
+  if (( ${#apps} > 0 )); then
+    _describe 'installed app' apps
+  fi
+}
+
+_imager() {
+  local -a commands
+  commands=(
+    'gui:Open the native GUI manager'
+    'add:Install .AppImage, .deb, .tar.*, or .zip'
+    'scan:Import new packages in ~/Applications'
+    'enable-watch:Enable zero-idle systemd .path auto-watch'
+    'disable-watch:Disable systemd auto-watch units'
+    'watch-status:Show whether auto-watch is active'
+    'list:List installed apps'
+    'rename:Rename app in launcher'
+    'set-cmd:Update ~/.local/bin symlink name'
+    'set-icon:Set custom .svg/.png/.jpg/.ico icon'
+    'remove-icon:Remove custom icon'
+    'uninstall:Remove app, PATH link, desktop entry, and icon'
+    'register-self:Add Imager to launcher & ~/.local/bin'
+    'completions:Generate shell completion script'
+    'help:Show CLI help'
+  )
+
+  if (( CURRENT == 2 )); then
+    _arguments \
+      '(-h --help)'{-h,--help}'[Show help]' \
+      '(-v --version)'{-v,--version}'[Show version]' \
+      '1:command:->cmd'
+    if [[ $state == cmd ]]; then
+      _describe 'command' commands
+    fi
+    return
+  fi
+
+  case "${words[2]}" in
+    add)
+      _arguments \
+        '--overwrite[Replace an existing install]' \
+        '*:package file:_files -g "*.(#i)(appimage|deb|tar.gz|tgz|tar.xz|txz|tar.zst|tzst|tar.bz2|tbz2|zip)"'
+      ;;
+    scan)
+      _arguments \
+        '--wait[Wait for copying files to settle]' \
+        '--notify[Send desktop notification on import]'
+      ;;
+    list)
+      _arguments \
+        '--json[Output installed apps as JSON]' \
+        '--ids[Output only app IDs (for scripting/completions)]'
+      ;;
+    completions)
+      _values 'shell' bash zsh fish
+      ;;
+    rename)
+      if (( CURRENT == 3 )); then
+        _imager_apps
+      else
+        _message 'new launcher name'
+      fi
+      ;;
+    set-cmd)
+      if (( CURRENT == 3 )); then
+        _imager_apps
+      else
+        _message 'new terminal command'
+      fi
+      ;;
+    set-icon)
+      if (( CURRENT == 3 )); then
+        _imager_apps
+      else
+        _files -g "*.(#i)(svg|svgz|png|jpg|jpeg|ico)"
+      fi
+      ;;
+    remove-icon|uninstall)
+      if (( CURRENT == 3 )); then
+        _imager_apps
+      fi
+      ;;
+  esac
+}
+
+_imager "$@"
+"#
+}
+
+pub fn render_fish_completions() -> str {
+    r#"# fish completion for imager
+complete -c imager -f
+
+complete -c imager -n "__fish_use_subcommand" -s h -l help -d "Show help"
+complete -c imager -n "__fish_use_subcommand" -s v -l version -d "Show version"
+complete -c imager -n "__fish_use_subcommand" -a gui -d "Open GUI manager"
+complete -c imager -n "__fish_use_subcommand" -a add -d "Install .AppImage/.deb/.tar.*/.zip"
+complete -c imager -n "__fish_use_subcommand" -a scan -d "Import new packages in ~/Applications"
+complete -c imager -n "__fish_use_subcommand" -a enable-watch -d "Enable systemd .path auto-watch"
+complete -c imager -n "__fish_use_subcommand" -a disable-watch -d "Disable systemd auto-watch"
+complete -c imager -n "__fish_use_subcommand" -a watch-status -d "Show auto-watch status"
+complete -c imager -n "__fish_use_subcommand" -a list -d "List installed apps"
+complete -c imager -n "__fish_use_subcommand" -a rename -d "Rename app in launcher"
+complete -c imager -n "__fish_use_subcommand" -a set-cmd -d "Update ~/.local/bin symlink"
+complete -c imager -n "__fish_use_subcommand" -a set-icon -d "Set custom app icon"
+complete -c imager -n "__fish_use_subcommand" -a remove-icon -d "Remove custom icon"
+complete -c imager -n "__fish_use_subcommand" -a uninstall -d "Uninstall app"
+complete -c imager -n "__fish_use_subcommand" -a register-self -d "Register Imager in launcher"
+complete -c imager -n "__fish_use_subcommand" -a completions -d "Print shell completions"
+complete -c imager -n "__fish_use_subcommand" -a help -d "Show help"
+
+complete -c imager -n "__fish_seen_subcommand_from add" -l overwrite -d "Replace existing install"
+complete -c imager -n "__fish_seen_subcommand_from add" -F
+complete -c imager -n "__fish_seen_subcommand_from scan" -l wait -d "Wait for copying files to settle"
+complete -c imager -n "__fish_seen_subcommand_from scan" -l notify -d "Send desktop notifications"
+complete -c imager -n "__fish_seen_subcommand_from list" -l json -d "Output JSON"
+complete -c imager -n "__fish_seen_subcommand_from list" -l ids -d "Output IDs only"
+complete -c imager -n "__fish_seen_subcommand_from completions; and test (count (commandline -opc)) -eq 2" -a "bash zsh fish" -d "Shell"
+
+for sub in rename set-cmd set-icon remove-icon uninstall
+  complete -c imager -n "__fish_seen_subcommand_from $sub; and test (count (commandline -opc)) -eq 2" -a "(imager list --ids 2>/dev/null)" -d "Installed app"
+end
+complete -c imager -n "__fish_seen_subcommand_from set-icon; and test (count (commandline -opc)) -ge 3" -F
+"#
+}
+
+pub fn render_completions(shell: str) -> str {
+    let lower = std.text.lower(shell.trim())
+    match lower {
+        "bash" => render_bash_completions()
+        "zsh" => render_zsh_completions()
+        "fish" => render_fish_completions()
+        _ => ""
+    }
+}

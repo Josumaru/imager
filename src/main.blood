@@ -1,29 +1,59 @@
 namespace imager
 
-fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let usage = """
-imager — Universal Linux App Manager (built with Blood)
+fn color_enabled(fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(fd) {
+        return false
+    }
+    match std.sys.Env.var("NO_COLOR") {
+        .Some(v) => {
+            if !v.is_empty() {
+                return false
+            }
+        }
+        .None => {}
+    }
+    match std.sys.Env.var("TERM") {
+        .Some(t) => {
+            if t == "dumb" {
+                return false
+            }
+        }
+        .None => {}
+    }
+    true
+}
 
-Running `imager` with no arguments opens the GUI manager.
+fn print_usage(uc: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let badge = c_badge(uc, "IMAGER")
+    let title = c_bold(uc, "Universal Linux App Manager")
+    let ver = c_dim(uc, "v${CLI_VERSION} · Blood 0.0.30")
+    std.sys.Stdio.write_out("\n$badge $title  $ver\n")?
+    std.sys.Stdio.write_out(c_dim(uc, "Running `imager` with no arguments opens the GUI manager.\n\n"))?
 
-Usage:
-  imager                                (open GUI manager)
-  imager gui                            (open GUI manager)
-  imager <FILE>                         (install .AppImage/.deb/.tar.*/.zip and open GUI)
-  imager add <FILE> [--overwrite]       (install app into ~/Applications + ~/.local/bin + launcher)
-  imager scan [--wait] [--notify]       (import new packages in ~/Applications)
-  imager enable-watch                   (enable zero-overhead systemd .path auto-install)
-  imager disable-watch                  (disable and remove systemd auto-watch units)
-  imager watch-status                   (show whether realtime auto-watch is active)
-  imager list [--json]                  (list installed apps)
-  imager rename <ID|NAME> <NEW_NAME>    (rename app in launcher)
-  imager set-cmd <ID|NAME> <CMD>        (update ~/.local/bin symlink name)
-  imager set-icon <ID|NAME> <ICON>      (set custom .svg/.png/.ico/.jpg icon)
-  imager remove-icon <ID|NAME>          (remove custom icon and reset to default)
-  imager uninstall <ID|NAME>            (remove app, PATH symlink, launcher entry, and icon)
-  imager register-self                  (add Imager itself to launcher & ~/.local/bin/imager)
-"""
-    std.sys.Stdio.write_out(usage)?
+    std.sys.Stdio.write_out("${c_lime_bold(uc, "USAGE")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "imager")}                                ${c_dim(uc, "Open GUI manager")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "imager gui")}                            ${c_dim(uc, "Open GUI manager")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "imager")} ${c_orange(uc, "<FILE>")}                         ${c_dim(uc, "Install package and open GUI")}\n\n")?
+
+    std.sys.Stdio.write_out("${c_lime_bold(uc, "COMMANDS")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "add")} ${c_orange(uc, "<FILE>")} ${c_dim(uc, "[--overwrite]")}              ${c_dim(uc, "Install .AppImage/.deb/.tar.*/.zip")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "scan")} ${c_dim(uc, "[--wait] [--notify]")}              ${c_dim(uc, "Import new packages in ~/Applications")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "enable-watch")}                          ${c_dim(uc, "Enable 0% idle systemd .path auto-watch")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "disable-watch")}                         ${c_dim(uc, "Disable and remove auto-watch units")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "watch-status")}                          ${c_dim(uc, "Show whether auto-watch is active")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "list")} ${c_dim(uc, "[--json] [--ids]")}                 ${c_dim(uc, "List installed apps")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "rename")} ${c_orange(uc, "<ID|NAME> <NEW_NAME>")}           ${c_dim(uc, "Rename app in launcher")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "set-cmd")} ${c_orange(uc, "<ID|NAME> <CMD>")}               ${c_dim(uc, "Update ~/.local/bin symlink name")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "set-icon")} ${c_orange(uc, "<ID|NAME> <ICON>")}             ${c_dim(uc, "Set custom .svg/.png/.jpg/.ico icon")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "remove-icon")} ${c_orange(uc, "<ID|NAME>")}                 ${c_dim(uc, "Remove custom icon and reset default")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "uninstall")} ${c_orange(uc, "<ID|NAME>")}                   ${c_dim(uc, "Remove app, PATH link, desktop & icon")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "register-self")}                         ${c_dim(uc, "Add Imager to launcher & ~/.local/bin")}\n")?
+    std.sys.Stdio.write_out("  ${c_blue(uc, "completions")} ${c_orange(uc, "<bash|zsh|fish>")}           ${c_dim(uc, "Print shell Tab-autocomplete script")}\n\n")?
+
+    std.sys.Stdio.write_out("${c_lime_bold(uc, "AUTOCOMPLETE")}\n")?
+    std.sys.Stdio.write_out("  ${c_dim(uc, "bash:")} eval \"$(imager completions bash)\"\n")?
+    std.sys.Stdio.write_out("  ${c_dim(uc, "zsh:")}  source <(imager completions zsh)\n")?
+    std.sys.Stdio.write_out("  ${c_dim(uc, "fish:")} imager completions fish | source\n\n")?
 }
 
 fn has_flag(args: [str], name: str) -> bool {
@@ -43,11 +73,17 @@ fn run_cli(args: [str]) -> u8
         return run_manager_gui("")?
     }
 
+    let uc = color_enabled(1)
     let cmd = args[0]
     let rest = args[1..args.len()]
 
-    if cmd == "-h" || cmd == "--help" {
-        print_usage()?
+    if cmd == "-h" || cmd == "--help" || cmd == "help" {
+        print_usage(uc)?
+        return 0
+    }
+
+    if cmd == "-v" || cmd == "--version" {
+        std.sys.Stdio.write_out("${c_badge(uc, "IMAGER")} ${c_bold(uc, CLI_VERSION)} ${c_dim(uc, "(Blood 0.0.30 · linux)")}\n")?
         return 0
     }
 
@@ -57,6 +93,17 @@ fn run_cli(args: [str]) -> u8
 
     match cmd {
         "gui" => run_manager_gui("")?
+        "completions" => {
+            if rest.is_empty() {
+                fail .Usage { msg: "completions requires <bash|zsh|fish>" }
+            }
+            let script = render_completions(rest[0])
+            if script.is_empty() {
+                fail .Usage { msg: "unsupported shell '${rest[0]}' (expected bash, zsh, or fish)" }
+            }
+            std.sys.Stdio.write_out(script)?
+            0
+        }
         "add" => {
             let target_file = ""
             for a in rest {
@@ -71,16 +118,16 @@ fn run_cli(args: [str]) -> u8
             let paths = user_paths()?
             let overwrite = has_flag(rest, "--overwrite")
             let rec = install_from_file(target_file, overwrite, paths)?
-            std.sys.Stdio.write_out("Installed ${rec.name} (${rec.source_kind}) -> ${rec.install_dir}\n")?
-            std.sys.Stdio.write_out("ID:       ${rec.id}\n")?
+            std.sys.Stdio.write_out("${c_lime_bold(uc, "✓")} Installed ${c_bold(uc, rec.name)} ${c_orange(uc, "(${rec.source_kind})")} ${c_dim(uc, "->")} ${c_blue(uc, rec.install_dir)}\n")?
+            std.sys.Stdio.write_out("  ${c_dim(uc, "ID:")}       ${rec.id}\n")?
             if !rec.bin_link.is_empty() {
-                std.sys.Stdio.write_out("PATH cmd: ${rec.cmd_name} (${rec.bin_link})\n")?
+                std.sys.Stdio.write_out("  ${c_dim(uc, "PATH cmd:")} ${c_sage(uc, rec.cmd_name)} ${c_dim(uc, "(${rec.bin_link})")}\n")?
             }
             if !rec.desktop_file.is_empty() {
-                std.sys.Stdio.write_out("Launcher: ${rec.desktop_file}\n")?
+                std.sys.Stdio.write_out("  ${c_dim(uc, "Launcher:")} ${c_dim(uc, rec.desktop_file)}\n")?
             }
             if !rec.icon_file.is_empty() {
-                std.sys.Stdio.write_out("Icon:     ${rec.icon_file}\n")?
+                std.sys.Stdio.write_out("  ${c_dim(uc, "Icon:")}     ${c_dim(uc, rec.icon_file)}\n")?
             }
             0
         }
@@ -89,29 +136,30 @@ fn run_cli(args: [str]) -> u8
             let wait_stable = has_flag(rest, "--wait")
             let notify = has_flag(rest, "--notify")
             let n = scan_applications_folder_opts(paths, wait_stable, notify)?
-            std.sys.Stdio.write_out("Imported $n app(s) from ${paths.apps_dir}\n")?
+            let icon = if n > 0 { c_lime_bold(uc, "✓") } else { c_dim(uc, "·") }
+            std.sys.Stdio.write_out("$icon Imported $n app(s) from ${c_blue(uc, paths.apps_dir)}\n")?
             0
         }
         "enable-watch" => {
             let paths = user_paths()?
             let self_bin = std.sys.Process.self_path() catch { std.sys.IoError { .. } => "imager" }
             enable_watcher(self_bin, paths)?
-            std.sys.Stdio.write_out("Enabled realtime auto-watch for ${paths.apps_dir} (systemd --user imager-watch.path)\n")?
+            std.sys.Stdio.write_out("${c_lime_bold(uc, "✓")} Enabled realtime auto-watch for ${c_blue(uc, paths.apps_dir)} ${c_dim(uc, "(systemd --user imager-watch.path)")}\n")?
             0
         }
         "disable-watch" => {
             let paths = user_paths()?
             disable_watcher(paths)?
-            std.sys.Stdio.write_out("Disabled realtime auto-watch (removed imager-watch.path)\n")?
+            std.sys.Stdio.write_out("${c_orange(uc, "○")} Disabled realtime auto-watch ${c_dim(uc, "(removed imager-watch.path)")}\n")?
             0
         }
         "watch-status" => {
             let paths = user_paths()?
             if is_watcher_enabled(paths) {
-                std.sys.Stdio.write_out("Auto-watch: active (imager-watch.path)\n")?
+                std.sys.Stdio.write_out("${c_lime_bold(uc, "●")} Auto-watch: active ${c_dim(uc, "(imager-watch.path)")}\n")?
                 0
             } else {
-                std.sys.Stdio.write_out("Auto-watch: inactive\n")?
+                std.sys.Stdio.write_out("${c_dim(uc, "○")} Auto-watch: inactive\n")?
                 1
             }
         }
@@ -120,12 +168,17 @@ fn run_cli(args: [str]) -> u8
             let apps = list_apps(paths)
             if has_flag(rest, "--json") {
                 std.sys.Stdio.write_out("${std.json.encode(apps)}\n")?
-            } else if apps.is_empty() {
-                std.sys.Stdio.write_out("No apps installed in ${paths.apps_dir}.\n")?
-            } else {
+            } else if has_flag(rest, "--ids") {
                 for app in apps {
-                    let sz = if app.size_bytes > 0 { " (${format_bytes(app.size_bytes)})" } else { "" }
-                    std.sys.Stdio.write_out("- ${app.name} [${app.cmd_name}] (${app.id}, ${app.source_kind}$sz)\n")?
+                    std.sys.Stdio.write_out("${app.id}\n")?
+                }
+            } else if apps.is_empty() {
+                std.sys.Stdio.write_out("${c_dim(uc, "No apps installed in")} ${c_blue(uc, paths.apps_dir)}${c_dim(uc, ".")}\n")?
+            } else {
+                std.sys.Stdio.write_out("${c_badge(uc, "APPS")} ${c_bold(uc, "${apps.len()} installed")} ${c_dim(uc, "in ${paths.apps_dir}")}\n")?
+                for app in apps {
+                    let sz = if app.size_bytes > 0 { " · ${format_bytes(app.size_bytes)}" } else { "" }
+                    std.sys.Stdio.write_out("  ${c_lime(uc, "•")} ${c_bold(uc, app.name)} ${c_blue(uc, "[${app.cmd_name}]")} ${c_dim(uc, "(${app.id}, ${app.source_kind}$sz)")}\n")?
                 }
             }
             0
@@ -136,7 +189,7 @@ fn run_cli(args: [str]) -> u8
             }
             let paths = user_paths()?
             let rec = rename_app(rest[0], rest[1], paths)?
-            std.sys.Stdio.write_out("Renamed ${rec.id} -> '${rec.name}'\n")?
+            std.sys.Stdio.write_out("${c_lime_bold(uc, "✓")} Renamed ${c_dim(uc, rec.id)} -> ${c_bold(uc, "'${rec.name}'")}\n")?
             0
         }
         "set-cmd" => {
@@ -145,7 +198,7 @@ fn run_cli(args: [str]) -> u8
             }
             let paths = user_paths()?
             let rec = set_app_command(rest[0], rest[1], paths)?
-            std.sys.Stdio.write_out("Updated PATH command for ${rec.name} -> ${rec.cmd_name} (${rec.bin_link})\n")?
+            std.sys.Stdio.write_out("${c_lime_bold(uc, "✓")} Updated PATH command for ${c_bold(uc, rec.name)} -> ${c_sage(uc, rec.cmd_name)} ${c_dim(uc, "(${rec.bin_link})")}\n")?
             0
         }
         "set-icon" => {
@@ -154,7 +207,7 @@ fn run_cli(args: [str]) -> u8
             }
             let paths = user_paths()?
             let rec = set_app_icon(rest[0], rest[1], paths)?
-            std.sys.Stdio.write_out("Updated icon for ${rec.name} -> ${rec.icon_file}\n")?
+            std.sys.Stdio.write_out("${c_lime_bold(uc, "✓")} Updated icon for ${c_bold(uc, rec.name)} -> ${c_blue(uc, rec.icon_file)}\n")?
             0
         }
         "remove-icon" => {
@@ -163,7 +216,7 @@ fn run_cli(args: [str]) -> u8
             }
             let paths = user_paths()?
             let rec = remove_app_icon(rest[0], paths)?
-            std.sys.Stdio.write_out("Removed icon for ${rec.name}\n")?
+            std.sys.Stdio.write_out("${c_orange(uc, "✓")} Removed icon for ${c_bold(uc, rec.name)}\n")?
             0
         }
         "uninstall" => {
@@ -172,7 +225,7 @@ fn run_cli(args: [str]) -> u8
             }
             let paths = user_paths()?
             let rec = uninstall_app(rest[0], paths)?
-            std.sys.Stdio.write_out("Uninstalled ${rec.name} (${rec.id})\n")?
+            std.sys.Stdio.write_out("${c_orange(uc, "✓")} Uninstalled ${c_bold(uc, rec.name)} ${c_dim(uc, "(${rec.id})")}\n")?
             0
         }
         "register-self" => {
@@ -180,9 +233,9 @@ fn run_cli(args: [str]) -> u8
             let self_bin = std.sys.Process.self_path() catch { std.sys.IoError { .. } => "imager" }
             let link = register_self_desktop(self_bin, paths)?
             if link.is_empty() {
-                std.sys.Stdio.write_out("Registered Imager in launcher (existing ${paths.bin_dir}/imager was kept)\n")?
+                std.sys.Stdio.write_out("${c_lime_bold(uc, "✓")} Registered Imager in launcher ${c_dim(uc, "(existing ${paths.bin_dir}/imager was kept)")}\n")?
             } else {
-                std.sys.Stdio.write_out("Registered Imager in launcher and $link\n")?
+                std.sys.Stdio.write_out("${c_lime_bold(uc, "✓")} Registered Imager in launcher and ${c_blue(uc, link)}\n")?
             }
             0
         }
@@ -194,14 +247,15 @@ fn run_cli(args: [str]) -> u8
 
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
+        let uc = color_enabled(2)
         let args = std.os.args()
         run_cli(args.view_of()) catch {
             std.sys.IoError { .. } => {
-                std.sys.Stdio.eprintln("imager: I/O error")
+                std.sys.Stdio.eprintln("${c_red(uc, "imager error:")} I/O error")
                 1
             }
             e => {
-                std.sys.Stdio.eprintln("imager: ${error_message(e)}")
+                std.sys.Stdio.eprintln("${c_red(uc, "imager error:")} ${error_message(e)}")
                 1
             }
         }
