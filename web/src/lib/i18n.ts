@@ -153,12 +153,27 @@ export interface CopyBundle {
   };
   footer: {
     tagline: string;
+    note: string;
+    columns: {
+      navigate: string;
+      commands: string;
+      openSource: string;
+    };
+    githubCta: string;
+    openSourceLinks: {
+      repo: string;
+      releases: string;
+      issues: string;
+      profile: string;
+    };
     links: {
       install: string;
       download: string;
       uninstall: string;
     };
     builtWith: string;
+    craftedBy: string;
+    backToTop: string;
     domain: string;
   };
 }
@@ -424,13 +439,28 @@ export const COPY: Record<Locale, CopyBundle> = {
       cta: "Install Imager",
     },
     footer: {
-      tagline: "Universal Linux application manager.",
+      tagline: "Universal Linux application manager. Drop any package into ~/Applications and launch it immediately.",
+      note: "no sudo, no clutter.",
+      columns: {
+        navigate: "Explore",
+        commands: "Quick commands",
+        openSource: "GitHub",
+      },
+      githubCta: "Josumaru/imager",
+      openSourceLinks: {
+        repo: "Source code",
+        releases: "Releases",
+        issues: "Issues",
+        profile: "@Josumaru",
+      },
       links: {
         install: "/install",
         download: "/download",
         uninstall: "/uninstall",
       },
       builtWith: "Blood 0.0.30 & wgpu-native",
+      craftedBy: "Made by",
+      backToTop: "Back to top",
       domain: "imager.josumaru.dev",
     },
   },
@@ -688,13 +718,28 @@ export const COPY: Record<Locale, CopyBundle> = {
       cta: "Pasang Imager",
     },
     footer: {
-      tagline: "Pengelola aplikasi Linux universal.",
+      tagline: "Pengelola aplikasi Linux universal. Taruh paket apa pun ke ~/Applications dan langsung siap dijalankan.",
+      note: "tanpa sudo, tanpa ribet.",
+      columns: {
+        navigate: "Jelajahi",
+        commands: "Perintah cepat",
+        openSource: "GitHub",
+      },
+      githubCta: "Josumaru/imager",
+      openSourceLinks: {
+        repo: "Kode sumber",
+        releases: "Rilis",
+        issues: "Issue",
+        profile: "@Josumaru",
+      },
       links: {
         install: "/install",
         download: "/download",
         uninstall: "/uninstall",
       },
       builtWith: "Blood 0.0.30 & wgpu-native",
+      craftedBy: "Dibuat oleh",
+      backToTop: "Ke atas",
       domain: "imager.josumaru.dev",
     },
   },
@@ -952,13 +997,28 @@ export const COPY: Record<Locale, CopyBundle> = {
       cta: "Imagerを導入",
     },
     footer: {
-      tagline: "ユニバーサルLinuxアプリマネージャー。",
+      tagline: "ユニバーサルLinuxアプリマネージャー。~/Applicationsに入れるだけで即座に起動できます。",
+      note: "sudo不要、散らからない。",
+      columns: {
+        navigate: "メニュー",
+        commands: "コマンド",
+        openSource: "GitHub",
+      },
+      githubCta: "Josumaru/imager",
+      openSourceLinks: {
+        repo: "ソースコード",
+        releases: "リリース",
+        issues: "Issues",
+        profile: "@Josumaru",
+      },
       links: {
         install: "/install",
         download: "/download",
         uninstall: "/uninstall",
       },
       builtWith: "Blood 0.0.30 & wgpu-native",
+      craftedBy: "制作:",
+      backToTop: "トップへ",
       domain: "imager.josumaru.dev",
     },
   },

@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { MotionConfig, motion, AnimatePresence, useScroll, useSpring } from "framer-motion";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import { Sun, Moon, Copy, Check, Menu, X, Terminal } from "lucide-react";
+import { Sun, Moon, Copy, Check, Menu, X, Terminal, ArrowUpRight, ArrowUp } from "lucide-react";
 import { COPY, LOCALE_LABELS, type Locale } from "@/lib/i18n";
 import { ImagerMark } from "./ImagerMark";
 import { Preloader } from "./Preloader";
@@ -27,7 +27,22 @@ const INSTALL_CMD = "curl -fsSL https://imager.josumaru.dev/install | sh";
 const WATCH_CMD = "curl -fsSL https://imager.josumaru.dev/install | sh -s -- --watch";
 const DOWNLOAD_CMD = "curl -fsSL https://imager.josumaru.dev/download -o imager-linux-x86_64.tar.gz";
 const UNINSTALL_CMD = "curl -fsSL https://imager.josumaru.dev/uninstall | sh";
-const SOURCE_CMD = "git clone https://github.com/josumaru/imager && cd imager && ./scripts/verify-imager.sh";
+const GITHUB_PROFILE_URL = "https://github.com/Josumaru";
+const GITHUB_REPO_URL = "https://github.com/Josumaru/imager";
+const SOURCE_CMD = "git clone https://github.com/Josumaru/imager && cd imager && ./scripts/verify-imager.sh";
+
+function GitHubIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+    </svg>
+  );
+}
 
 type InstallTab = "curl" | "watch" | "manual";
 
@@ -1237,49 +1252,229 @@ export function LandingClient() {
         </main>
 
         {/* Footer */}
-        <footer className="border-t py-10 rule">
-          <div className="mx-auto flex max-w-[1280px] flex-col justify-between gap-6 px-5 sm:flex-row sm:items-center sm:px-8">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]" style={{ color: "var(--ink-2)" }}>
-              <span className="inline-flex items-center gap-2 font-extrabold" style={{ color: "var(--ink)" }}>
-                <ImagerMark size={20} />
-                Imager
-              </span>
-              <span>{copy.footer.tagline}</span>
-              <span className="font-mono-tech text-[12px]" style={{ color: "var(--ink-3)" }}>
-                {copy.footer.builtWith} · {copy.footer.domain}
-              </span>
+        <footer className="mx-auto max-w-[1280px] px-5 pb-10 sm:px-8 sm:pb-14">
+          <div
+            className="relative overflow-hidden rounded-[32px] border"
+            style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--ink)" }}
+          >
+            {/* Top color-block accent bar */}
+            <div className="grid h-1.5 w-full grid-cols-5">
+              <span className="bg-[#d4f458]" />
+              <span className="bg-[#ff6b35]" />
+              <span className="bg-[#2d6bff]" />
+              <span className="bg-[#8ec3a7]" />
+              <span className="bg-[#efe8dc] dark:bg-[#3a362e]" />
             </div>
 
-            <div className="flex flex-wrap items-center gap-5 font-mono-tech text-[12px]" style={{ color: "var(--ink-2)" }}>
-              {[
-                { key: "footer-install", label: copy.footer.links.install, cmd: INSTALL_CMD },
-                { key: "footer-download", label: copy.footer.links.download, cmd: DOWNLOAD_CMD },
-                { key: "footer-uninstall", label: copy.footer.links.uninstall, cmd: UNINSTALL_CMD },
-              ].map((item) => {
-                const isCopied = copiedCmd === item.key;
-                return (
+            <div className="px-7 pt-12 pb-6 sm:px-12 sm:pt-14">
+              {/* 4-column editorial grid */}
+              <div className="grid gap-10 lg:grid-cols-12 lg:gap-8">
+                {/* Brand & GitHub CTA */}
+                <div className="lg:col-span-5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="inline-flex items-center gap-2.5 text-[22px] font-extrabold tracking-[-0.03em]">
+                      <ImagerMark size={32} />
+                      Imager
+                    </span>
+                    <span className="rounded-full bg-[#d4f458] px-2.5 py-0.5 font-mono-tech text-[11px] font-bold text-[#111210]">
+                      v0.2.0
+                    </span>
+                    <span
+                      className="rounded-full border px-2.5 py-0.5 font-mono-tech text-[11px] font-medium"
+                      style={{ borderColor: "var(--border-strong)", color: "var(--ink-2)" }}
+                    >
+                      linux · x86_64
+                    </span>
+                  </div>
+
+                  <p className="mt-4 max-w-sm text-[14px] leading-relaxed" style={{ color: "var(--ink-2)" }}>
+                    {copy.footer.tagline}
+                  </p>
+                  <p className="font-hand mt-2 text-[24px] leading-none text-[#2d6bff] dark:text-[#d4f458]" style={{ color: "var(--accent)" }}>
+                    {copy.footer.note}
+                  </p>
+
+                  <div className="mt-6 flex flex-wrap items-center gap-3">
+                    <a
+                      href={GITHUB_REPO_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-10 items-center gap-2 rounded-full px-5 text-[13px] font-bold transition-transform hover:scale-[1.03] active:scale-[0.97]"
+                      style={{ backgroundColor: "var(--primary-bg)", color: "var(--primary-ink)" }}
+                    >
+                      <GitHubIcon className="h-4 w-4" />
+                      <span>{copy.footer.githubCta}</span>
+                      <ArrowUpRight className="h-3.5 w-3.5 opacity-80" strokeWidth={2.2} />
+                    </a>
+                    <a
+                      href={GITHUB_PROFILE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-full border px-4 font-mono-tech text-[12px] font-semibold transition-colors hover:opacity-75"
+                      style={{ borderColor: "var(--border-strong)", color: "var(--ink)" }}
+                    >
+                      <span>{copy.footer.openSourceLinks.profile}</span>
+                    </a>
+                  </div>
+                </div>
+
+                {/* Explore links */}
+                <div className="lg:col-span-2">
+                  <p className="font-mono-tech text-[11px] font-bold uppercase tracking-[0.14em]" style={{ color: "var(--ink-3)" }}>
+                    {copy.footer.columns.navigate}
+                  </p>
+                  <ul className="mt-4 space-y-2.5 text-[14px] font-medium" style={{ color: "var(--ink-2)" }}>
+                    {navLinks.map((link) => (
+                      <li key={link.href}>
+                        <a
+                          href={link.href}
+                          className="inline-flex items-center gap-1.5 transition-colors hover:opacity-100"
+                          style={{ color: "var(--ink-2)" }}
+                        >
+                          <span className="hover:underline">{link.label}</span>
+                        </a>
+                      </li>
+                    ))}
+                    <li>
+                      <a href="#install" className="font-semibold hover:underline" style={{ color: "var(--ink)" }}>
+                        {copy.nav.install}
+                      </a>
+                    </li>
+                  </ul>
+                </div>
+
+                {/* Copy command buttons */}
+                <div className="lg:col-span-3">
+                  <p className="font-mono-tech text-[11px] font-bold uppercase tracking-[0.14em]" style={{ color: "var(--ink-3)" }}>
+                    {copy.footer.columns.commands}
+                  </p>
+                  <ul className="mt-4 space-y-2">
+                    {[
+                      { key: "footer-install", label: copy.footer.links.install, cmd: INSTALL_CMD, dot: "#d4f458" },
+                      { key: "footer-download", label: copy.footer.links.download, cmd: DOWNLOAD_CMD, dot: "#2d6bff" },
+                      { key: "footer-uninstall", label: copy.footer.links.uninstall, cmd: UNINSTALL_CMD, dot: "#ff6b35" },
+                    ].map((item) => {
+                      const isCopied = copiedCmd === item.key;
+                      return (
+                        <li key={item.key}>
+                          <button
+                            type="button"
+                            onClick={() => copyText(item.cmd, item.key)}
+                            title={item.cmd}
+                            aria-label={`${copy.installSection.copy}: ${item.cmd}`}
+                            className="group flex w-full cursor-pointer items-center justify-between rounded-xl border px-3.5 py-2.5 font-mono-tech text-[12px] font-semibold transition-all hover:-translate-y-0.5"
+                            style={{
+                              borderColor: isCopied ? "var(--accent)" : "var(--border)",
+                              backgroundColor: "var(--surface-2)",
+                              color: "var(--ink)",
+                            }}
+                          >
+                            <span className="inline-flex items-center gap-2.5">
+                              <span
+                                className="h-2 w-2 rounded-full"
+                                style={{ backgroundColor: item.dot }}
+                              />
+                              <span>{item.label}</span>
+                            </span>
+                            {isCopied ? (
+                              <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: "var(--accent)" }}>
+                                <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
+                                {copy.installSection.copied}
+                              </span>
+                            ) : (
+                              <Copy className="h-3.5 w-3.5 opacity-55 transition-opacity group-hover:opacity-100" strokeWidth={1.8} />
+                            )}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+
+                {/* GitHub / Open Source links */}
+                <div className="lg:col-span-2">
+                  <p className="font-mono-tech text-[11px] font-bold uppercase tracking-[0.14em]" style={{ color: "var(--ink-3)" }}>
+                    {copy.footer.columns.openSource}
+                  </p>
+                  <ul className="mt-4 space-y-2.5 text-[14px] font-medium" style={{ color: "var(--ink-2)" }}>
+                    {[
+                      { label: copy.footer.openSourceLinks.repo, href: GITHUB_REPO_URL },
+                      { label: copy.footer.openSourceLinks.releases, href: `${GITHUB_REPO_URL}/releases` },
+                      { label: copy.footer.openSourceLinks.issues, href: `${GITHUB_REPO_URL}/issues` },
+                      { label: copy.footer.openSourceLinks.profile, href: GITHUB_PROFILE_URL },
+                    ].map((item) => (
+                      <li key={item.href}>
+                        <a
+                          href={item.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="group inline-flex items-center gap-1 transition-opacity hover:opacity-70"
+                        >
+                          <span>{item.label}</span>
+                          <ArrowUpRight className="h-3.5 w-3.5 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" strokeWidth={2} />
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              {/* Meta & credits bar */}
+              <div
+                className="mt-10 flex flex-col justify-between gap-4 border-t pt-6 text-[12px] sm:flex-row sm:items-center"
+                style={{ borderColor: "var(--border)", color: "var(--ink-3)" }}
+              >
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-tech">
+                  <span>{copy.footer.builtWith}</span>
+                  <span>·</span>
+                  <span>{copy.footer.domain}</span>
+                  <span>·</span>
+                  <span>
+                    {copy.footer.craftedBy}{" "}
+                    <a
+                      href={GITHUB_PROFILE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold underline underline-offset-4 hover:opacity-75"
+                      style={{ color: "var(--ink)" }}
+                    >
+                      @Josumaru
+                    </a>
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-1.5" aria-hidden="true">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#d4f458]" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#ff6b35]" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#2d6bff]" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#8ec3a7]" />
+                  </div>
                   <button
-                    key={item.key}
                     type="button"
-                    onClick={() => copyText(item.cmd, item.key)}
-                    title={item.cmd}
-                    aria-label={`${copy.installSection.copy}: ${item.cmd}`}
-                    className="inline-flex cursor-pointer items-center gap-1.5 transition-opacity hover:opacity-60"
+                    onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 font-mono-tech text-[11px] font-semibold transition-all hover:-translate-y-0.5"
+                    style={{ borderColor: "var(--border-strong)", color: "var(--ink)" }}
                   >
-                    {isCopied ? (
-                      <>
-                        <Check className="h-3 w-3" strokeWidth={2.2} />
-                        <span>{copy.installSection.copied}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" strokeWidth={1.8} />
-                        <span>{item.label}</span>
-                      </>
-                    )}
+                    <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>{copy.footer.backToTop}</span>
                   </button>
-                );
-              })}
+                </div>
+              </div>
+            </div>
+
+            {/* Oversized editorial wordmark */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none select-none overflow-hidden px-4 pt-2 sm:px-8"
+            >
+              <div
+                className="flex items-baseline justify-between font-extrabold leading-[0.76] tracking-[-0.06em]"
+                style={{ fontSize: "clamp(4.8rem, 20vw, 17rem)" }}
+              >
+                <span style={{ color: "var(--ink)", opacity: 0.08 }}>imager</span>
+                <span className="inline-block h-[0.16em] w-[0.16em] shrink-0 rounded-full bg-[#d4f458]" />
+              </div>
             </div>
           </div>
         </footer>
