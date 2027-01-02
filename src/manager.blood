@@ -411,6 +411,70 @@ fn matches_update_identity(app: AppRecord, source_name: str, app_name: str, cmd_
     }
 }
 
+fn version_numeric_parts(version: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start = version.len()
+    for i in 0..version.len() {
+        let b = version.byte(i)
+        if b >= 48 && b <= 57 {
+            if start == version.len() {
+                start = i
+            }
+        } else if start < version.len() {
+            parts.push(version[start..i].clone())
+            start = version.len()
+        }
+    }
+    if start < version.len() {
+        parts.push(version[start..version.len()].clone())
+    }
+    parts
+}
+
+fn normalize_version_number(raw: str) -> str {
+    let first: u64 = 0
+    while first + 1 < raw.len() && raw.byte(first) == 48 {
+        first += 1
+    }
+    raw[first..raw.len()].clone()
+}
+
+fn compare_version_parts(candidate: Vec<str>, installed: Vec<str>) -> i64 {
+    if candidate.is_empty() || installed.is_empty() {
+        return 0
+    }
+    let count = if candidate.len() > installed.len() { candidate.len() } else { installed.len() }
+    for i in 0..count {
+        let candidate_part = if i < candidate.len() {
+            normalize_version_number(candidate.get_cloned(i) ?? "0")
+        } else {
+            "0"
+        }
+        let installed_part = if i < installed.len() {
+            normalize_version_number(installed.get_cloned(i) ?? "0")
+        } else {
+            "0"
+        }
+        if candidate_part.len() < installed_part.len() {
+            return -1
+        }
+        if candidate_part.len() > installed_part.len() {
+            return 1
+        }
+        if candidate_part < installed_part {
+            return -1
+        }
+        if candidate_part > installed_part {
+            return 1
+        }
+    }
+    0
+}
+
+fn package_version_is_older(candidate: str, installed: str) -> bool {
+    compare_version_parts(version_numeric_parts(candidate), version_numeric_parts(installed)) < 0
+}
+
 fn has_superseded_source(app: AppRecord, source_name: str, size_bytes: u64, modified_ns: u64, inode: u64) -> bool {
     for source in app.superseded_sources {
         if source.name == source_name
@@ -514,6 +578,11 @@ fn install_from_file_mode(pkg_path: str, overwrite: bool, scan_update: bool, pat
         {
             fail .AlreadyInstalled { name: disc.name.clone(), path: app.install_dir }
         }
+    }
+    if scan_update && old_app.clone() is .Some(old)
+        && package_version_is_older(disc.version.clone(), old.version.clone())
+    {
+        return old
     }
     if scan_update && old_app.clone() is .Some(old)
         && has_superseded_source(old.clone(), source_name.clone(), source_stat.len, source_modified_ns, source_stat.inode)
@@ -821,17 +890,52 @@ pub fn list_apps(paths: ManagerPaths) -> Vec<AppRecord> needs { std.sys.Fs } {
     out
 }
 
-fn send_desktop_notification(title: str, body: str) needs { std.sys.Process } {
-    if !tool_exists("notify-send") {
-        return
-    }
-    let cmd = std.sys.command("notify-send")
-    cmd.args.push("-a")
+fn busctl_notification_command(title: str, body: str) -> std.sys.Command {
+    let cmd = std.sys.command("busctl")
+    cmd.args.push("--user")
+    cmd.args.push("call")
+    cmd.args.push("org.freedesktop.Notifications")
+    cmd.args.push("/org/freedesktop/Notifications")
+    cmd.args.push("org.freedesktop.Notifications")
+    cmd.args.push("Notify")
+    cmd.args.push("susssasa{sv}i")
     cmd.args.push("Imager")
+    cmd.args.push("0")
+    cmd.args.push("")
     cmd.args.push(title.clone())
     cmd.args.push(body.clone())
-    let _ = std.sys.Process.run_status(cmd) catch {
-        std.sys.IoError { .. } => return
+    cmd.args.push("0")
+    cmd.args.push("0")
+    cmd.args.push("5000")
+    cmd
+}
+
+fn notification_command_succeeded(out: std.sys.Output) -> bool {
+    match out.status {
+        .Code { code } => code == 0
+        _ => false
+    }
+}
+
+fn run_notification_command(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+    notification_command_succeeded(out)
+}
+
+fn send_desktop_notification(title: str, body: str) needs { std.sys.Process } {
+    if tool_exists("notify-send") {
+        let cmd = std.sys.command("notify-send")
+        cmd.args.push("-a")
+        cmd.args.push("Imager")
+        cmd.args.push(title.clone())
+        cmd.args.push(body.clone())
+        if run_notification_command(cmd) {
+            return
+        }
+    }
+    if tool_exists("busctl") {
+        let cmd = busctl_notification_command(title, body)
+        let _ = run_notification_command(cmd)
     }
 }
 

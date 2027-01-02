@@ -160,8 +160,20 @@ test "lifecycle_targz_install_rename_cmd_icon_uninstall" {
     }
 }
 
+test "desktop_notification_fallback_calls_freedesktop_notifications" {
+    let cmd = busctl_notification_command("Update available", "T3 Code was updated")
+    assert(cmd.program == "busctl")
+    assert(cmd.args.get_cloned(0) == .Some("--user"))
+    assert(cmd.args.get_cloned(5) == .Some("Notify"))
+    assert(cmd.args.get_cloned(6) == .Some("susssasa{sv}i"))
+    assert(cmd.args.get_cloned(10) == .Some("Update available"))
+    assert(cmd.args.get_cloned(11) == .Some("T3 Code was updated"))
+}
+
 test "scan_is_idempotent_and_uninstall_guards_outside_dir" {
     provide { std.sys.Host } {
+        assert(package_version_is_older("0.1.19-nightly.20270101.7146", "0.1.19-nightly.20270102.7157"))
+        assert(!package_version_is_older("0.1.19-nightly.20270102.7157", "0.1.19-nightly.20270101.7146"))
         let tmp = std.r#test.TempDir.with_prefix("imager-scan-")?
         defer { let _ = try tmp.close() }
 
@@ -304,8 +316,7 @@ test "scan_is_idempotent_and_uninstall_guards_outside_dir" {
         let n6 = scan_applications_folder(paths)?
         assert(n6 == 0)
 
-        // When multiple matching archives arrive together, the newest source
-        // timestamp must be applied last regardless of directory list order.
+        // An older version copied later must not replace the newer package.
         let order_old_dir = std.path.join(tmp.path(), "stage/ScanOrderOld")
         std.sys.Fs.make_dir_all(order_old_dir)?
         let order_old_bin = std.path.join(order_old_dir, "scan-app-v2")
@@ -348,16 +359,16 @@ test "scan_is_idempotent_and_uninstall_guards_outside_dir" {
         let _ = std.sys.Process.run_status(tar_order_new)?
         let set_order_old_timestamp = std.sys.command("touch")
         set_order_old_timestamp.args.push("-t")
-        set_order_old_timestamp.args.push("200001010000")
+        set_order_old_timestamp.args.push("202001010000")
         set_order_old_timestamp.args.push(order_old_pkg)
         let _ = std.sys.Process.run_status(set_order_old_timestamp)?
         let set_order_new_timestamp = std.sys.command("touch")
         set_order_new_timestamp.args.push("-t")
-        set_order_new_timestamp.args.push("202001010000")
+        set_order_new_timestamp.args.push("200001010000")
         set_order_new_timestamp.args.push(order_new_pkg)
         let _ = std.sys.Process.run_status(set_order_new_timestamp)?
         let n7 = scan_applications_folder(paths)?
-        assert(n7 == 2)
+        assert(n7 == 1)
         assert(find_app(apps[0].id, paths)?.version == "3.0.0")
         let n8 = scan_applications_folder(paths)?
         assert(n8 == 0)
