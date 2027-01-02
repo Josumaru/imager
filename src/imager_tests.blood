@@ -178,6 +178,10 @@ test "scan_is_idempotent_and_uninstall_guards_outside_dir" {
         std.sys.Fs.make_dir_all(src)?
         let bin = std.path.join(src, "scan-app")
         std.sys.write_text(bin, "#!/bin/sh\necho hi\n")?
+        std.sys.write_text(
+            std.path.join(src, "scan.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Scan App\nExec=scan-app\nCategories=Utility;\n"
+        )?
         let chmod = std.sys.command("chmod")
         chmod.args.push("+x")
         chmod.args.push(bin)
@@ -186,7 +190,7 @@ test "scan_is_idempotent_and_uninstall_guards_outside_dir" {
         let dropped = std.path.join(paths.apps_dir, "ScanApp.tar.gz")
         let tar_cmd = std.sys.command("tar")
         tar_cmd.args.push("-czf")
-        tar_cmd.args.push(dropped)
+        tar_cmd.args.push(dropped.clone())
         tar_cmd.args.push("-C")
         tar_cmd.args.push(std.path.join(tmp.path(), "stage"))
         tar_cmd.args.push("ScanApp")
@@ -197,11 +201,269 @@ test "scan_is_idempotent_and_uninstall_guards_outside_dir" {
         let apps = list_apps(paths)
         assert(apps.len() == 1)
         let _ = rename_app(apps[0].id, "Renamed Scan App", paths)?
+        // Simulate a marker written before custom-name tracking existed.
+        let legacy_renamed = find_app(apps[0].id, paths)?
+        legacy_renamed.custom_name = false
+        legacy_renamed.source_size_bytes = 0
+        legacy_renamed.source_modified_ns = 0
+        legacy_renamed.source_inode = 0
+        legacy_renamed.superseded_sources = []
+        save_marker(legacy_renamed)?
+        let set_legacy_old_timestamp = std.sys.command("touch")
+        set_legacy_old_timestamp.args.push("-t")
+        set_legacy_old_timestamp.args.push("200001010000")
+        set_legacy_old_timestamp.args.push(dropped.clone())
+        let _ = std.sys.Process.run_status(set_legacy_old_timestamp)?
+        let custom_cmd = set_app_command(apps[0].id, "scan-custom", paths)?
+        let custom_icon_src = std.path.join(tmp.path(), "scan-custom.svg")
+        std.sys.write_text(custom_icon_src, "<svg id=\"user-choice\"></svg>")?
+        let custom_icon = set_app_icon(apps[0].id, custom_icon_src, paths)?
 
         // Second scan must skip already-imported archive and preserve custom name.
         let n2 = scan_applications_folder(paths)?
         assert(n2 == 0)
-        assert(find_app(apps[0].id, paths)?.name == "Renamed Scan App")
+        let still_installed = find_app(apps[0].id, paths)?
+        assert(still_installed.name == "Renamed Scan App")
+
+        // Replacing the dropped package in-place updates the managed app while
+        // retaining its ID and user-edited launcher, command, and icon settings.
+        let src_v2 = std.path.join(tmp.path(), "stage/ScanAppV2")
+        std.sys.Fs.make_dir_all(src_v2)?
+        let bin_v2 = std.path.join(src_v2, "scan-app-v2")
+        std.sys.write_text(bin_v2, "#!/bin/sh\necho version two\n")?
+        let chmod_v2 = std.sys.command("chmod")
+        chmod_v2.args.push("+x")
+        chmod_v2.args.push(bin_v2)
+        let _ = std.sys.Process.run_status(chmod_v2)?
+        std.sys.write_text(
+            std.path.join(src_v2, "scan.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Scan App\nExec=scan-app-v2\nCategories=Utility;\nX-AppImage-Version=2.0.0\n"
+        )?
+
+        let src_legacy_v2 = std.path.join(tmp.path(), "stage/ScanAppLegacyV2")
+        std.sys.Fs.make_dir_all(src_legacy_v2)?
+        let legacy_bin = std.path.join(src_legacy_v2, "scan-app")
+        std.sys.write_text(legacy_bin, "#!/bin/sh\necho version two\n")?
+        let chmod_legacy = std.sys.command("chmod")
+        chmod_legacy.args.push("+x")
+        chmod_legacy.args.push(legacy_bin)
+        let _ = std.sys.Process.run_status(chmod_legacy)?
+        std.sys.write_text(
+            std.path.join(src_legacy_v2, "scan.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Scan App\nExec=scan-app\nCategories=Utility;\nX-AppImage-Version=2.0.0\n"
+        )?
+
+        // A new-name package with an old preserved timestamp updates a legacy
+        // marker, and the old archive left in Applications must not roll back.
+        let legacy_source = std.path.join(paths.apps_dir, "ScanApp-legacy-update.tar.gz")
+        let tar_legacy = std.sys.command("tar")
+        tar_legacy.args.push("-czf")
+        tar_legacy.args.push(legacy_source.clone())
+        tar_legacy.args.push("-C")
+        tar_legacy.args.push(std.path.join(tmp.path(), "stage"))
+        tar_legacy.args.push("ScanAppLegacyV2")
+        let _ = std.sys.Process.run_status(tar_legacy)?
+        let set_legacy_timestamp = std.sys.command("touch")
+        set_legacy_timestamp.args.push("-t")
+        set_legacy_timestamp.args.push("200001010000")
+        set_legacy_timestamp.args.push(legacy_source.clone())
+        let _ = std.sys.Process.run_status(set_legacy_timestamp)?
+        let n3 = scan_applications_folder(paths)?
+        assert(n3 == 1)
+        let legacy_updated = find_app(apps[0].id, paths)?
+        assert(legacy_updated.version == "2.0.0")
+        assert(legacy_updated.source_name == "ScanApp-legacy-update.tar.gz")
+        let n4 = scan_applications_folder(paths)?
+        assert(n4 == 0)
+        assert(find_app(apps[0].id, paths)?.version == "2.0.0")
+
+        let tar_v2 = std.sys.command("tar")
+        tar_v2.args.push("-czf")
+        tar_v2.args.push(legacy_source.clone())
+        tar_v2.args.push("-C")
+        tar_v2.args.push(std.path.join(tmp.path(), "stage"))
+        tar_v2.args.push("ScanAppV2")
+        let _ = std.sys.Process.run_status(tar_v2)?
+        let v2_stage = std.path.join(tmp.path(), "v2-discovery")
+        std.sys.Fs.make_dir_all(v2_stage)?
+        extract_package(legacy_source.clone(), detect_kind(legacy_source.clone()), v2_stage)?
+        let v2_discovered = discover_app(v2_stage, legacy_source.clone())?
+        assert(v2_discovered.version == "2.0.0")
+
+        let n5 = scan_applications_folder(paths)?
+        assert(n5 == 1)
+        let updated = find_app(apps[0].id, paths)?
+        assert(updated.name == "Renamed Scan App")
+        assert(updated.version == "2.0.0")
+        assert(updated.cmd_name == "scan-custom")
+        assert(updated.exec_path.ends_with("/scan-app-v2"))
+        assert(std.sys.Fs.read_link(custom_cmd.bin_link)? == updated.exec_path)
+        assert(updated.icon_file == custom_icon.icon_file)
+        assert(std.sys.Fs.read_text(updated.icon_file)?.contains("user-choice"))
+
+        let n6 = scan_applications_folder(paths)?
+        assert(n6 == 0)
+
+        // When multiple matching archives arrive together, the newest source
+        // timestamp must be applied last regardless of directory list order.
+        let order_old_dir = std.path.join(tmp.path(), "stage/ScanOrderOld")
+        std.sys.Fs.make_dir_all(order_old_dir)?
+        let order_old_bin = std.path.join(order_old_dir, "scan-app-v2")
+        std.sys.write_text(order_old_bin, "#!/bin/sh\necho old package\n")?
+        let chmod_order_old = std.sys.command("chmod")
+        chmod_order_old.args.push("+x")
+        chmod_order_old.args.push(order_old_bin)
+        let _ = std.sys.Process.run_status(chmod_order_old)?
+        std.sys.write_text(
+            std.path.join(order_old_dir, "scan.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Scan App\nExec=scan-app-v2\nCategories=Utility;\nX-AppImage-Version=1.0.0\n"
+        )?
+        let order_new_dir = std.path.join(tmp.path(), "stage/ScanOrderNew")
+        std.sys.Fs.make_dir_all(order_new_dir)?
+        let order_new_bin = std.path.join(order_new_dir, "scan-app-v2")
+        std.sys.write_text(order_new_bin, "#!/bin/sh\necho newest package\n")?
+        let chmod_order_new = std.sys.command("chmod")
+        chmod_order_new.args.push("+x")
+        chmod_order_new.args.push(order_new_bin)
+        let _ = std.sys.Process.run_status(chmod_order_new)?
+        std.sys.write_text(
+            std.path.join(order_new_dir, "scan.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Scan App\nExec=scan-app-v2\nCategories=Utility;\nX-AppImage-Version=3.0.0\n"
+        )?
+        let order_old_pkg = std.path.join(paths.apps_dir, "a-old-scan.tar.gz")
+        let tar_order_old = std.sys.command("tar")
+        tar_order_old.args.push("-czf")
+        tar_order_old.args.push(order_old_pkg.clone())
+        tar_order_old.args.push("-C")
+        tar_order_old.args.push(std.path.join(tmp.path(), "stage"))
+        tar_order_old.args.push("ScanOrderOld")
+        let _ = std.sys.Process.run_status(tar_order_old)?
+        let order_new_pkg = std.path.join(paths.apps_dir, "z-new-scan.tar.gz")
+        let tar_order_new = std.sys.command("tar")
+        tar_order_new.args.push("-czf")
+        tar_order_new.args.push(order_new_pkg.clone())
+        tar_order_new.args.push("-C")
+        tar_order_new.args.push(std.path.join(tmp.path(), "stage"))
+        tar_order_new.args.push("ScanOrderNew")
+        let _ = std.sys.Process.run_status(tar_order_new)?
+        let set_order_old_timestamp = std.sys.command("touch")
+        set_order_old_timestamp.args.push("-t")
+        set_order_old_timestamp.args.push("200001010000")
+        set_order_old_timestamp.args.push(order_old_pkg)
+        let _ = std.sys.Process.run_status(set_order_old_timestamp)?
+        let set_order_new_timestamp = std.sys.command("touch")
+        set_order_new_timestamp.args.push("-t")
+        set_order_new_timestamp.args.push("202001010000")
+        set_order_new_timestamp.args.push(order_new_pkg)
+        let _ = std.sys.Process.run_status(set_order_new_timestamp)?
+        let n7 = scan_applications_folder(paths)?
+        assert(n7 == 2)
+        assert(find_app(apps[0].id, paths)?.version == "3.0.0")
+        let n8 = scan_applications_folder(paths)?
+        assert(n8 == 0)
+
+        // A legacy marker with a source mtime in the same second as install
+        // migrates to a real fingerprint once, so an in-place replacement is
+        // not silently skipped by second-level timestamps.
+        let same_second_legacy = find_app(apps[0].id, paths)?
+        same_second_legacy.source_size_bytes = 0
+        same_second_legacy.source_modified_ns = 0
+        same_second_legacy.source_inode = 0
+        save_marker(same_second_legacy.clone())?
+        let same_second_source = std.path.join(paths.apps_dir, same_second_legacy.source_name.clone())
+        let set_same_second = std.sys.command("touch")
+        set_same_second.args.push("-d")
+        set_same_second.args.push("@${same_second_legacy.installed_at}")
+        set_same_second.args.push(same_second_source)
+        let _ = std.sys.Process.run_status(set_same_second)?
+        let same_second_count = scan_applications_folder(paths)?
+        assert(same_second_count == 1)
+        let migrated = find_app(apps[0].id, paths)?
+        assert(migrated.source_size_bytes > 0)
+        assert(scan_applications_folder(paths)? == 0)
+
+        // Force a launcher-write failure after the directory, PATH link, and
+        // icon have changed; the old install must be restored completely.
+        let rollback_before = find_app(apps[0].id, paths)?
+        let rollback_icon_contents = std.sys.Fs.read_text(rollback_before.icon_file)?
+        assert(rollback_icon_contents.contains("user-choice"))
+        let rollback_desktop_path = rollback_before.desktop_file.clone()
+        rollback_before.custom_icon = false
+        rollback_before.desktop_file = ""
+        save_marker(rollback_before.clone())?
+        let rollback_src = std.path.join(tmp.path(), "stage/ScanRollback")
+        std.sys.Fs.make_dir_all(rollback_src)?
+        let rollback_bin = std.path.join(rollback_src, "scan-app-v4")
+        std.sys.write_text(rollback_bin, "#!/bin/sh\necho rollback candidate\n")?
+        let chmod_rollback = std.sys.command("chmod")
+        chmod_rollback.args.push("+x")
+        chmod_rollback.args.push(rollback_bin)
+        let _ = std.sys.Process.run_status(chmod_rollback)?
+        std.sys.write_text(std.path.join(rollback_src, "icon.svg"), "<svg id=\"rollback-candidate\"></svg>")?
+        std.sys.write_text(
+            std.path.join(rollback_src, "rollback.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Scan App\nExec=scan-app-v4\nIcon=icon\nCategories=Utility;\nX-AppImage-Version=4.0.0\n"
+        )?
+        let rollback_pkg = std.path.join(tmp.path(), "rollback-attempt.tar.gz")
+        let tar_rollback = std.sys.command("tar")
+        tar_rollback.args.push("-czf")
+        tar_rollback.args.push(rollback_pkg.clone())
+        tar_rollback.args.push("-C")
+        tar_rollback.args.push(std.path.join(tmp.path(), "stage"))
+        tar_rollback.args.push("ScanRollback")
+        let _ = std.sys.Process.run_status(tar_rollback)?
+        let blocked_desktop_dir = std.path.join(tmp.path(), "blocked-desktop-dir")
+        std.sys.write_text(blocked_desktop_dir.clone(), "not a directory")?
+        let rollback_paths = ManagerPaths {
+            apps_dir: paths.apps_dir.clone()
+            bin_dir: paths.bin_dir.clone()
+            desktop_dir: blocked_desktop_dir
+            icons_dir: paths.icons_dir.clone()
+            systemd_user_dir: paths.systemd_user_dir.clone()
+        }
+        assert((try install_from_file(rollback_pkg, true, rollback_paths)).is_err())
+        let rollback_after = find_app(apps[0].id, paths)?
+        assert(rollback_after.version == "3.0.0")
+        assert(rollback_after.exec_path == rollback_before.exec_path)
+        assert(std.sys.Fs.read_link(rollback_before.bin_link)? == rollback_before.exec_path)
+        assert(std.sys.Fs.read_text(rollback_before.icon_file)? == rollback_icon_contents)
+        assert(std.sys.Fs.read_text(rollback_desktop_path)?.contains("Renamed Scan App"))
+        assert(std.sys.Fs.read_text(rollback_before.exec_path)?.contains("newest package"))
+
+        // A different app with the same launcher name must not replace the
+        // installed package when its package filename changes.
+        let other_src = std.path.join(tmp.path(), "stage/OtherPackage")
+        std.sys.Fs.make_dir_all(other_src)?
+        let other_bin = std.path.join(other_src, "other-app")
+        std.sys.write_text(other_bin, "#!/bin/sh\necho unrelated\n")?
+        let chmod_other = std.sys.command("chmod")
+        chmod_other.args.push("+x")
+        chmod_other.args.push(other_bin)
+        let _ = std.sys.Process.run_status(chmod_other)?
+        std.sys.write_text(
+            std.path.join(other_src, "other.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Scan App\nExec=other-app\nCategories=Utility;\nX-AppImage-Version=9.0.0\n"
+        )?
+        let other_drop = std.path.join(paths.apps_dir, "OtherPackage.tar.gz")
+        let other_tar = std.sys.command("tar")
+        other_tar.args.push("-czf")
+        other_tar.args.push(other_drop)
+        other_tar.args.push("-C")
+        other_tar.args.push(std.path.join(tmp.path(), "stage"))
+        other_tar.args.push("OtherPackage")
+        let _ = std.sys.Process.run_status(other_tar)?
+        let n9 = scan_applications_folder(paths)?
+        assert(n9 == 0)
+        assert(find_app(apps[0].id, paths)?.version == "3.0.0")
+
+        // A broken replacement package must leave the installed version and
+        // its working PATH link alone.
+        std.sys.write_text(dropped, "not a tar archive")?
+        let n10 = scan_applications_folder(paths)?
+        assert(n10 == 0)
+        let after_bad_update = find_app(apps[0].id, paths)?
+        assert(after_bad_update.version == "3.0.0")
+        assert(std.sys.Fs.read_link(after_bad_update.bin_link)? == after_bad_update.exec_path)
 
         // Tampered marker with exec_path outside bad_dir must be ignored by list_apps and never delete outside.
         let outside = std.path.join(tmp.path(), "do-not-delete")

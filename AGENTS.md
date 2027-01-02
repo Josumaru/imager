@@ -32,7 +32,7 @@ Every correction becomes a deterministic check or type constraint — never just
 | No stale `ui.Border` or `v.text_styled` APIs | `blood check` + `./scripts/check-rules.sh` | 2027-01-01 |
 | No stale `cargo` / `gtk4` / `imgpkg` claims in README/architecture/assets | `./scripts/check-rules.sh` | 2027-01-01 |
 | No hardcoded `/home/` paths in `src/` or `assets/` | `./scripts/check-rules.sh` | 2027-01-01 |
-| `.tar.gz`, `.deb`, `.zip` install, `PATH` symlink, rename, `set-cmd`, icon guard, idempotent `scan`, `uninstall`, `register-self` | `blood test` + `./scripts/verify-imager.sh` | 2027-01-01 |
+| `.tar.gz`, `.deb`, `.zip` install/update, same-name package replacement, `PATH` symlink, rename, `set-cmd`, icon guard, idempotent `scan`, `uninstall`, `register-self` | `blood test` + `./scripts/verify-imager.sh` | 2027-01-01 |
 | Reject control chars, bad cmd names, bad categories, traversal dir names, preserve icon on failed `set-icon` | `blood test` (`src/imager_tests.blood`) | 2027-01-01 |
 | Never remove symlink not pointing to `exec_path` or dir outside `apps_dir` | `src/manager.blood` (`is_symlink_to`, `is_direct_child_dir`) | 2027-01-01 |
 

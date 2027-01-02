@@ -162,6 +162,15 @@ fn write_desktop_file(rec: AppRecord, paths: ManagerPaths) -> str
     dpath
 }
 
+fn icon_install_path(app_id: str, src_icon: str, paths: ManagerPaths) -> str {
+    let ext = icon_ext(src_icon)
+    if ext.is_empty() {
+        return ""
+    }
+    let subdir = if ext == "svg" { "scalable/apps" } else { "256x256/apps" }
+    std.path.join(paths.icons_dir, "$subdir/$app_id.$ext")
+}
+
 fn install_icon_file(app_id: str, src_icon: str, paths: ManagerPaths) -> str
     needs { std.sys.Fs }
     fails { AppError }
@@ -326,10 +335,150 @@ pub fn install_from_file(pkg_path: str, overwrite: bool, paths: ManagerPaths) ->
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
     fails { AppError }
 {
+    install_from_file_mode(pkg_path, overwrite, false, paths)?
+}
+
+fn find_app_by_install_dir(target_dir: str, paths: ManagerPaths) -> Option<AppRecord> needs { std.sys.Fs } {
+    for app in list_apps(paths) {
+        if app.install_dir == target_dir {
+            return .Some(app.clone())
+        }
+    }
+    .None
+}
+
+fn find_app_by_source_name(source_name: str, paths: ManagerPaths) -> Option<AppRecord> needs { std.sys.Fs } {
+    if source_name.is_empty() {
+        return .None
+    }
+    let matched: Option<AppRecord> = .None
+    let count: u64 = 0
+    for app in list_apps(paths) {
+        if app.source_name == source_name {
+            matched = .Some(app.clone())
+            count += 1
+        }
+    }
+    if count == 1 { matched } else { .None }
+}
+
+fn has_custom_app_name(app: AppRecord) -> bool {
+    if app.custom_name {
+        return true
+    }
+    let dir_name = std.path.file_name(app.install_dir) catch { std.NotFound { .. } => "" }
+    !dir_name.is_empty() && app.name != dir_name
+}
+
+fn default_app_command_candidates(app: AppRecord) -> (str, str) {
+    let exec_name = std.path.file_name(app.exec_path) catch { std.NotFound { .. } => "" }
+    let dir_name = std.path.file_name(app.install_dir) catch { std.NotFound { .. } => "" }
+    (std.text.lower(exec_name), slugify_token(dir_name))
+}
+
+fn has_custom_app_command(app: AppRecord) -> bool {
+    if app.custom_cmd {
+        return true
+    }
+    if !app.source_cmd_name.is_empty() {
+        return app.cmd_name != app.source_cmd_name
+    }
+    let (exec_name, app_slug) = default_app_command_candidates(app)
+    app.cmd_name != exec_name && app.cmd_name != app_slug
+}
+
+fn matches_update_identity(app: AppRecord, source_name: str, app_name: str, cmd_name: str) -> bool {
+    let stored_name = if app.source_app_name.is_empty() {
+        std.path.file_name(app.install_dir) catch { std.NotFound { .. } => "" }
+    } else {
+        app.source_app_name.clone()
+    }
+    let stored_cmd = if !app.source_cmd_name.is_empty() {
+        app.source_cmd_name.clone()
+    } else {
+        let (exec_name, app_slug) = default_app_command_candidates(app.clone())
+        if !exec_name.is_empty() { exec_name } else { app_slug }
+    }
+    let name_matches = app_name == stored_name
+    let command_matches = std.text.lower(cmd_name) == stored_cmd
+        || cmd_name == app.cmd_name
+        || cmd_name == stored_name
+    let same_source_name = !app.source_name.is_empty() && app.source_name == source_name
+    if same_source_name {
+        name_matches || command_matches
+    } else {
+        name_matches && command_matches
+    }
+}
+
+fn has_superseded_source(app: AppRecord, source_name: str, size_bytes: u64, modified_ns: u64, inode: u64) -> bool {
+    for source in app.superseded_sources {
+        if source.name == source_name
+            && source.size_bytes == size_bytes
+            && source.modified_ns == modified_ns
+            && (source.inode == 0 || source.inode == inode)
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn contains_source_fingerprint(sources: Vec<SourceFingerprint>, source_name: str, size_bytes: u64, modified_ns: u64, inode: u64) -> bool {
+    for source in sources {
+        if source.name == source_name
+            && source.size_bytes == size_bytes
+            && source.modified_ns == modified_ns
+            && source.inode == inode
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn stored_source_fingerprint(app: AppRecord, paths: ManagerPaths) -> Option<SourceFingerprint> needs { std.sys.Fs } {
+    if app.source_name.is_empty() {
+        return .None
+    }
+    if app.source_size_bytes == 0 && app.source_modified_ns == 0 && app.source_inode == 0 {
+        let path = std.path.join(paths.apps_dir, app.source_name)
+        if !is_direct_child_file(paths.apps_dir, path) {
+            return .None
+        }
+        let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+        if st.kind != .File {
+            return .None
+        }
+        return .Some(SourceFingerprint {
+            name: app.source_name.clone()
+            size_bytes: st.len
+            modified_ns: st.modified.ns.to_u64()
+            inode: st.inode
+        })
+    }
+    .Some(SourceFingerprint {
+        name: app.source_name.clone()
+        size_bytes: app.source_size_bytes
+        modified_ns: app.source_modified_ns
+        inode: app.source_inode
+    })
+}
+
+fn install_from_file_mode(pkg_path: str, overwrite: bool, scan_update: bool, paths: ManagerPaths) -> AppRecord
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { AppError }
+{
     let kind = detect_kind(pkg_path)
     if kind == .Unknown {
         fail .UnsupportedFormat { path: pkg_path.clone() }
     }
+
+    let source_stat = std.sys.Fs.lstat(pkg_path) catch {
+        e => fail .Io { msg: "$e" }
+    }
+    let source_name = std.path.file_name(pkg_path) catch { std.NotFound { .. } => "" }
+    let source_modified_ns = source_stat.modified.ns.to_u64()
 
     std.sys.Fs.make_dir_all(paths.apps_dir) catch {
         e => fail .Io { msg: "$e" }
@@ -351,14 +500,96 @@ pub fn install_from_file(pkg_path: str, overwrite: bool, paths: ManagerPaths) ->
 
     let dir_name = sanitize_dir_name(disc.name)
     validate_app_name(dir_name)?
-    let target_dir = std.path.join(paths.apps_dir, dir_name)
-    let app_id = make_unique_app_id(slugify_token(dir_name), target_dir, paths)
+    let discovered_dir = std.path.join(paths.apps_dir, dir_name)
+    let old_at_discovered_dir = find_app_by_install_dir(discovered_dir.clone(), paths)
+    let old_app: Option<AppRecord> = .None
+    if old_at_discovered_dir is .Some(app) {
+        old_app = .Some(app)
+    } else {
+        old_app = find_app_by_source_name(source_name.clone(), paths)
+    }
+    if scan_update && !overwrite {
+        if old_app.clone() is .Some(app)
+            && !matches_update_identity(app, source_name.clone(), dir_name.clone(), disc.cmd_name.clone())
+        {
+            fail .AlreadyInstalled { name: disc.name.clone(), path: app.install_dir }
+        }
+    }
+    if scan_update && old_app.clone() is .Some(old)
+        && has_superseded_source(old.clone(), source_name.clone(), source_stat.len, source_modified_ns, source_stat.inode)
+    {
+        return old
+    }
+    let target_dir = match old_app.clone() {
+        .Some(app) => app.install_dir.clone()
+        .None => discovered_dir
+    }
+    let app_id = match old_app.clone() {
+        .Some(app) => app.id.clone()
+        .None => make_unique_app_id(slugify_token(dir_name), target_dir, paths)
+    }
 
     let already = std.sys.Fs.exists(target_dir) catch {
         e => fail .Io { msg: "$e" }
     }
-    if already && !overwrite {
+    let managed_update = scan_update && !old_app.is_none()
+    if already && !overwrite && !managed_update {
         fail .AlreadyInstalled { name: disc.name.clone(), path: target_dir }
+    }
+
+    let rollback_dir_target = ""
+    let rollback_dir_backup = ""
+    let rollback_link_path = ""
+    let rollback_link_target = ""
+    let restore_link_path = ""
+    let restore_link_target = ""
+    let rollback_desktop_path = ""
+    let rollback_desktop_content = ""
+    let rollback_desktop_existed = false
+    let rollback_icon_path = ""
+    let rollback_icon_backup = ""
+    let rollback_icon_remove_new = false
+    let rollback_icon_was_symlink = false
+    let rollback_icon_symlink_target = ""
+    errdefer {
+        if !rollback_link_path.is_empty() && is_symlink_to(rollback_link_path, rollback_link_target) {
+            let _ = std.sys.Fs.remove(rollback_link_path) catch { std.sys.IoError { .. } => () }
+        }
+        if !restore_link_path.is_empty() && !path_occupied(restore_link_path) {
+            let _ = std.sys.Fs.symlink(restore_link_target, restore_link_path) catch { std.sys.IoError { .. } => () }
+        }
+        if !rollback_desktop_path.is_empty() {
+            if rollback_desktop_existed {
+                let _ = std.sys.write_text(rollback_desktop_path, rollback_desktop_content) catch { _ => () }
+            } else if path_occupied(rollback_desktop_path) {
+                let _ = std.sys.Fs.remove(rollback_desktop_path) catch { std.sys.IoError { .. } => () }
+            }
+        }
+        if !rollback_icon_path.is_empty() {
+            if rollback_icon_was_symlink {
+                if path_occupied(rollback_icon_path) {
+                    let _ = std.sys.Fs.remove(rollback_icon_path) catch { std.sys.IoError { .. } => () }
+                }
+                if !rollback_icon_symlink_target.is_empty() {
+                    let _ = std.sys.Fs.symlink(rollback_icon_symlink_target, rollback_icon_path) catch { std.sys.IoError { .. } => () }
+                }
+            } else if !rollback_icon_backup.is_empty() && (std.sys.Fs.exists(rollback_icon_backup) ?? false) {
+                if path_occupied(rollback_icon_path) {
+                    let _ = std.sys.Fs.remove(rollback_icon_path) catch { std.sys.IoError { .. } => () }
+                }
+                if !path_occupied(rollback_icon_path) {
+                    let _ = std.sys.Fs.rename(rollback_icon_backup, rollback_icon_path) catch { std.sys.IoError { .. } => () }
+                }
+            } else if rollback_icon_remove_new && path_occupied(rollback_icon_path) {
+                let _ = std.sys.Fs.remove(rollback_icon_path) catch { std.sys.IoError { .. } => () }
+            }
+        }
+        if !rollback_dir_target.is_empty() {
+            cleanup_staging_quiet(rollback_dir_target)
+            if !rollback_dir_backup.is_empty() && (std.sys.Fs.exists(rollback_dir_backup) ?? false) {
+                let _ = std.sys.Fs.rename(rollback_dir_backup, rollback_dir_target) catch { std.sys.IoError { .. } => () }
+            }
+        }
     }
 
     let backup_dir = std.path.join(paths.apps_dir, ".imager-backup-$pid-$now_s")
@@ -367,16 +598,16 @@ pub fn install_from_file(pkg_path: str, overwrite: bool, paths: ManagerPaths) ->
         std.sys.Fs.rename(target_dir, backup_dir) catch {
             e => fail .Io { msg: "$e" }
         }
+        rollback_dir_target = target_dir.clone()
+        rollback_dir_backup = backup_dir.clone()
     }
 
     let move_src = disc.root_dir.clone()
     std.sys.Fs.rename(move_src, target_dir) catch {
-        e => {
-            if already {
-                let _ = std.sys.Fs.rename(backup_dir, target_dir) catch { std.sys.IoError { .. } => () }
-            }
-            fail .Io { msg: "failed to install into $target_dir: $e" }
-        }
+        e => fail .Io { msg: "failed to install into $target_dir: $e" }
+    }
+    if !already {
+        rollback_dir_target = target_dir.clone()
     }
     if move_src != staging_dir {
         cleanup_staging_quiet(staging_dir)
@@ -384,33 +615,125 @@ pub fn install_from_file(pkg_path: str, overwrite: bool, paths: ManagerPaths) ->
 
     let final_exec = replace_prefix(disc.exec_path, disc.root_dir, target_dir)
     ensure_exec_bit(final_exec.clone())
-
-    let icon_dest = ""
-    if !disc.icon_path.is_empty() {
-        let final_src_icon = replace_prefix(disc.icon_path, disc.root_dir, target_dir)
-        icon_dest = install_icon_file(app_id, final_src_icon, paths) catch {
-            AppError.InvalidInput { .. } | AppError.Io { .. } => ""
-            other => fail other
+    let custom_icon = match old_app.clone() {
+        .Some(app) => app.custom_icon
+        .None => false
+    }
+    let icon_dest = match old_app.clone() {
+        .Some(app) if app.custom_icon => app.icon_file.clone()
+        _ => {
+            let dest = ""
+            if !disc.icon_path.is_empty() {
+                let final_src_icon = replace_prefix(disc.icon_path, disc.root_dir, target_dir)
+                let expected_dest = icon_install_path(app_id, final_src_icon, paths)
+                if !old_app.is_none() && !expected_dest.is_empty() {
+                    rollback_icon_path = expected_dest.clone()
+                    let old_icon_stat = std.sys.Fs.lstat(expected_dest) catch { std.sys.IoError { .. } => empty_stat() }
+                    if old_icon_stat.kind == .File {
+                        let backup_icon = "${expected_dest}.imager-backup-$pid-$now_s"
+                        std.sys.Fs.copy_file(expected_dest, backup_icon) catch {
+                            e => fail .Io { msg: "failed to back up existing icon: $e" }
+                        }
+                        rollback_icon_backup = backup_icon.clone()
+                    } else if old_icon_stat.kind == .Symlink {
+                        rollback_icon_symlink_target = std.sys.Fs.read_link(expected_dest) catch {
+                            e => fail .Io { msg: "failed to read existing icon symlink: $e" }
+                        }
+                        rollback_icon_was_symlink = true
+                    } else {
+                        rollback_icon_remove_new = true
+                    }
+                }
+                dest = install_icon_file(app_id, final_src_icon, paths) catch {
+                    e => {
+                        if !old_app.is_none() {
+                            fail e
+                        }
+                        ""
+                    }
+                }
+            }
+            dest
         }
     }
 
-    let cmd_name = make_unique_cmd(disc.cmd_name, final_exec, paths)
+    let preserve_cmd = match old_app.clone() {
+        .Some(app) => has_custom_app_command(app)
+        .None => false
+    }
+    let preferred_cmd = match old_app.clone() {
+        .Some(app) if preserve_cmd => app.cmd_name.clone()
+        _ => disc.cmd_name.clone()
+    }
+    if old_app.clone() is .Some(old) {
+        if old.cmd_name == preferred_cmd && !old.bin_link.is_empty() && is_symlink_to(old.bin_link, old.exec_path) {
+            restore_link_path = old.bin_link.clone()
+            restore_link_target = old.exec_path.clone()
+            std.sys.Fs.remove(old.bin_link) catch {
+                e => fail .Io { msg: "failed to prepare PATH link update: $e" }
+            }
+        }
+    }
+    let cmd_name = make_unique_cmd(preferred_cmd, final_exec, paths)
     let bin_link = create_bin_symlink(cmd_name, final_exec, paths, false) catch {
-        AppError.CommandExists { .. } | AppError.InvalidInput { .. } | AppError.Io { .. } => ""
+        AppError.CommandExists { .. } | AppError.InvalidInput { .. } | AppError.Io { .. } => {
+            if !old_app.is_none() && old_app.clone() is .Some(app) && !app.bin_link.is_empty() {
+                fail .Io { msg: "failed to update PATH command '$cmd_name'" }
+            }
+            ""
+        }
         other => fail other
     }
-    let source_name = std.path.file_name(pkg_path) catch { std.NotFound { .. } => "" }
+    if !bin_link.is_empty() {
+        rollback_link_path = bin_link.clone()
+        rollback_link_target = final_exec.clone()
+    }
     let size_bytes = dir_size_bytes(target_dir)
+    let preserve_name = match old_app.clone() {
+        .Some(app) => has_custom_app_name(app)
+        .None => false
+    }
+    let name = match old_app.clone() {
+        .Some(app) if preserve_name => app.name.clone()
+        _ => sanitize_desktop_val(dir_name)
+    }
+    let superseded_sources = match old_app.clone() {
+        .Some(app) => {
+            let sources = app.superseded_sources.clone()
+            if app.source_name != source_name {
+                let prior_source = stored_source_fingerprint(app, paths)
+                if prior_source is .Some(source)
+                    && !contains_source_fingerprint(
+                        sources.clone(),
+                        source.name.clone(),
+                        source.size_bytes,
+                        source.modified_ns,
+                        source.inode
+                    )
+                {
+                    sources.push(source)
+                }
+            }
+            sources
+        }
+        .None => []
+    }
 
     let rec = AppRecord {
         id: app_id
-        name: sanitize_desktop_val(dir_name)
+        name: name
         cmd_name: cmd_name
         version: sanitize_desktop_val(disc.version)
         summary: sanitize_desktop_val(disc.summary)
         categories: sanitize_categories(disc.categories)
         source_kind: kind_label(kind)
         source_name: source_name
+        source_app_name: dir_name
+        source_cmd_name: disc.cmd_name
+        source_size_bytes: source_stat.len
+        source_modified_ns: source_modified_ns
+        source_inode: source_stat.inode
+        superseded_sources: superseded_sources
         size_bytes: size_bytes
         install_dir: target_dir.clone()
         exec_path: final_exec
@@ -418,38 +741,40 @@ pub fn install_from_file(pkg_path: str, overwrite: bool, paths: ManagerPaths) ->
         desktop_file: ""
         icon_file: icon_dest
         installed_at: now_s
+        custom_name: preserve_name
+        custom_cmd: preserve_cmd
+        custom_icon: custom_icon
     }
-    let rec_ok = try validate_record(rec)
-    if rec_ok.is_err() {
-        if already {
-            cleanup_staging_quiet(target_dir)
-            let _ = std.sys.Fs.rename(backup_dir, target_dir) catch { std.sys.IoError { .. } => () }
-        } else {
-            cleanup_staging_quiet(target_dir)
-        }
-        validate_record(rec)?
+    validate_record(rec)?
+    let desktop_path = std.path.join(paths.desktop_dir, "${rec.id}.desktop")
+    rollback_desktop_existed = std.sys.Fs.exists(desktop_path) catch {
+        e => fail .Io { msg: "$e" }
     }
-    let dpath = write_desktop_file(rec, paths) catch {
-        e => {
-            if already {
-                cleanup_staging_quiet(target_dir)
-                let _ = std.sys.Fs.rename(backup_dir, target_dir) catch { std.sys.IoError { .. } => () }
-            }
-            fail e
+    if rollback_desktop_existed {
+        rollback_desktop_content = std.sys.Fs.read_text(desktop_path) catch {
+            std.sys.IoError { .. } => fail .Io { msg: "failed to back up desktop entry" }
+            std.Malformed { .. } => fail .Io { msg: "desktop entry is not valid UTF-8" }
         }
     }
+    rollback_desktop_path = desktop_path.clone()
+    let dpath = write_desktop_file(rec, paths)?
     rec.desktop_file = dpath
-    save_marker(rec) catch {
-        e => {
-            if already {
-                cleanup_staging_quiet(target_dir)
-                let _ = std.sys.Fs.rename(backup_dir, target_dir) catch { std.sys.IoError { .. } => () }
-            }
-            fail e
-        }
+    save_marker(rec)?
+    rollback_desktop_path = ""
+    if !rollback_icon_backup.is_empty() {
+        let _ = std.sys.Fs.remove(rollback_icon_backup) catch { std.sys.IoError { .. } => () }
+        rollback_icon_backup = ""
     }
     if already {
         cleanup_staging_quiet(backup_dir)
+    }
+    rollback_dir_target = ""
+    rollback_dir_backup = ""
+    if old_app is .Some(old) {
+        if !old.bin_link.is_empty() && old.bin_link != rec.bin_link && is_symlink_to(old.bin_link, old.exec_path) {
+            let _ = std.sys.Fs.remove(old.bin_link) catch { std.sys.IoError { .. } => () }
+        }
+        remove_icon_files(old.id, old.icon_file, rec.icon_file, paths)
     }
     refresh_desktop_caches(paths)
     rec
@@ -522,7 +847,7 @@ pub fn scan_applications_folder_opts(paths: ManagerPaths, wait_stable: bool, not
         e => fail .Io { msg: "$e" }
     }
     // Gather candidates first so empty scans exit immediately without sleeping.
-    let candidates: Vec<(str, str, u64)> = []
+    let candidates: Vec<(u64, str, str, u64)> = []
     for entry in entries {
         if entry.name.starts_with(".") {
             continue
@@ -532,9 +857,31 @@ pub fn scan_applications_folder_opts(paths: ManagerPaths, wait_stable: bool, not
         if st.kind != .File || !is_supported_path(full) {
             continue
         }
+        let source_modified_ns = st.modified.ns.to_u64()
         let already_imported = for app in existing {
-            if !app.source_name.is_empty() && app.source_name == entry.name {
+            let superseded = has_superseded_source(
+                app.clone(),
+                entry.name.clone(),
+                st.len,
+                source_modified_ns,
+                st.inode
+            )
+            if superseded {
                 break true
+            }
+            if !app.source_name.is_empty() && app.source_name == entry.name {
+                let unchanged = if app.source_size_bytes == 0 && app.source_modified_ns == 0 {
+                    // Migrate legacy markers with a fingerprint on the first
+                    // scan when source time is equal to or newer than install.
+                    source_modified_ns / 1_000_000_000 < app.installed_at
+                } else {
+                    app.source_size_bytes == st.len
+                        && app.source_modified_ns == source_modified_ns
+                        && (app.source_inode == 0 || app.source_inode == st.inode)
+                }
+                if unchanged {
+                    break true
+                }
             }
         } else {
             false
@@ -542,14 +889,17 @@ pub fn scan_applications_folder_opts(paths: ManagerPaths, wait_stable: bool, not
         if already_imported {
             continue
         }
-        candidates.push((entry.name.clone(), full, st.len))
+        candidates.push((source_modified_ns, entry.name.clone(), full, st.len))
     }
     if candidates.is_empty() {
         return 0
     }
+    // Apply multiple matching archives in timestamp order so the newest one
+    // wins the scan even when directory enumeration returns old packages last.
+    candidates.sort()
     let count: u64 = 0
     for item in candidates {
-        let (_fname, full, prev_len) = item
+        let (_source_modified_ns, _fname, full, prev_len) = item
         if wait_stable {
             let stable = false
             let rounds: u64 = 0
@@ -573,10 +923,14 @@ pub fn scan_applications_folder_opts(paths: ManagerPaths, wait_stable: bool, not
                 continue
             }
         }
-        // Pass overwrite=false so dropping an unrelated archive never destroys an existing app.
-        let res = try install_from_file(full, false, paths)
+        // A matching managed app is an update; an unrelated colliding folder is
+        // still rejected by install_from_file_mode.
+        let res = try install_from_file_mode(full, false, true, paths)
         match res {
             .Ok(rec) => {
+                if rec.source_name != _fname {
+                    continue
+                }
                 count += 1
                 if notify {
                     let msg = if rec.cmd_name.is_empty() {
@@ -584,7 +938,7 @@ pub fn scan_applications_folder_opts(paths: ManagerPaths, wait_stable: bool, not
                     } else {
                         "Ready in launcher & PATH (${rec.cmd_name})"
                     }
-                    send_desktop_notification("Installed ${rec.name}", msg)
+                    send_desktop_notification("Installed or updated ${rec.name}", msg)
                 }
             }
             .Err(_) => {}
@@ -746,6 +1100,7 @@ pub fn rename_app(query: str, new_name: str, paths: ManagerPaths) -> AppRecord
     validate_app_name(new_name)?
     let rec = find_app(query, paths)?
     rec.name = new_name.trim().clone()
+    rec.custom_name = true
     let dpath = write_desktop_file(rec, paths)?
     rec.desktop_file = dpath
     save_marker(rec)?
@@ -768,6 +1123,7 @@ pub fn set_app_command(query: str, new_cmd: str, paths: ManagerPaths) -> AppReco
     }
     rec.cmd_name = trimmed.clone()
     rec.bin_link = new_link
+    rec.custom_cmd = true
     save_marker(rec)?
     rec
 }
@@ -781,6 +1137,7 @@ pub fn set_app_icon(query: str, icon_src_path: str, paths: ManagerPaths) -> AppR
     let dest = install_icon_file(rec.id, icon_src_path, paths)?
     remove_icon_files(rec.id, rec.icon_file, dest, paths)
     rec.icon_file = dest
+    rec.custom_icon = true
     let dpath = write_desktop_file(rec, paths)?
     rec.desktop_file = dpath
     save_marker(rec)?
@@ -795,6 +1152,7 @@ pub fn remove_app_icon(query: str, paths: ManagerPaths) -> AppRecord
     let rec = find_app(query, paths)?
     remove_icon_files(rec.id, rec.icon_file, "", paths)
     rec.icon_file = ""
+    rec.custom_icon = true
     let dpath = write_desktop_file(rec, paths)?
     rec.desktop_file = dpath
     save_marker(rec)?

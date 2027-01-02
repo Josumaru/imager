@@ -66,6 +66,28 @@ EOF
 TAR_PKG="$TMP/DemoApp.tar.gz"
 tar -czf "$TAR_PKG" -C "$TMP/tar-src" DemoApp
 
+# Updated tar.gz fixture with the same app identity and a changed executable.
+TAR_V2_SRC="$TMP/tar-v2-src/DemoApp"
+mkdir -p "$TAR_V2_SRC"
+cat > "$TAR_V2_SRC/demo-app-v2" <<'EOF'
+#!/bin/sh
+echo "Hello from Demo App v2"
+EOF
+chmod +x "$TAR_V2_SRC/demo-app-v2"
+cp "$ROOT/assets/demo-app/icon.svg" "$TAR_V2_SRC/icon.svg"
+cat > "$TAR_V2_SRC/demo.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Demo App
+Comment=Updated sample application bundled with Imager
+Exec=demo-app-v2
+Icon=icon
+Categories=Utility;
+X-AppImage-Version=2.0.0
+EOF
+TAR_PKG_V2="$TMP/DemoApp-v2.tar.gz"
+tar -czf "$TAR_PKG_V2" -C "$TMP/tar-v2-src" DemoApp
+
 # Fixture B: minimal valid .deb (debian-binary + control.tar.gz + data.tar.gz)
 DEB_WORK="$TMP/deb-work"
 mkdir -p "$DEB_WORK/data/usr/bin" "$DEB_WORK/data/usr/share/applications" "$DEB_WORK/data/usr/share/icons/hicolor/scalable/apps" "$DEB_WORK/ctl"
@@ -99,6 +121,7 @@ cat > "$ZIP_SRC/zip-app" <<'EOF'
 echo "Hello from Zip App"
 EOF
 chmod +x "$ZIP_SRC/zip-app"
+dd if=/dev/urandom of="$ZIP_SRC/payload.bin" bs=65536 count=16 status=none
 ZIP_PKG="$TMP/ZipApp.zip"
 (cd "$TMP/zip-src" && 7z a -tzip -bso0 "$ZIP_PKG" ZipApp)
 
@@ -195,15 +218,37 @@ test ! -e "$SANDBOX_DATA/icons/hicolor/scalable/apps/local.imager.demo-app.svg"
 run_sbx set-icon local.imager.demo-app "$ROOT/assets/icon.svg"
 test -f "$SANDBOX_DATA/icons/hicolor/scalable/apps/local.imager.demo-app.svg"
 
-# --- 6. Idempotent scan (must not clobber existing install of same name) ---
-echo "[verify-imager] scan (idempotent, --wait & non-clobbering)"
+# --- 6. Scan update (keeps user settings and detects same-name replacement) ---
+echo "[verify-imager] scan update and idempotence"
 cp "$TAR_PKG" "$SANDBOX_APPS/DroppedDemo.tar.gz"
-run_sbx scan | grep -q "Imported 0"
+run_sbx scan | grep -q "Installed or updated 1"
 grep -q '^Name=Super Demo$' "$SANDBOX_DATA/applications/local.imager.demo-app.desktop"
-cp "$ZIP_PKG" "$SANDBOX_APPS/DroppedZip2.zip"
+test -L "$SANDBOX_BIN/sdemo"
+"$SANDBOX_BIN/sdemo" | grep -q "Hello from Demo App"
+cp "$TAR_PKG_V2" "$SANDBOX_APPS/DroppedDemo.tar.gz"
+run_sbx scan | grep -q "Installed or updated 1"
+grep -q '^Name=Super Demo$' "$SANDBOX_DATA/applications/local.imager.demo-app.desktop"
+"$SANDBOX_BIN/sdemo" | grep -q "Hello from Demo App v2"
+run_sbx scan | grep -q "Installed or updated 0"
+printf 'not a package archive\n' > "$SANDBOX_APPS/DroppedDemo.tar.gz"
+run_sbx scan | grep -q "Installed or updated 0"
+"$SANDBOX_BIN/sdemo" | grep -q "Hello from Demo App v2"
+ZIP_DROP="$SANDBOX_APPS/DroppedZip2.zip"
+ZIP_BYTES="$(wc -c < "$ZIP_PKG")"
+ZIP_CHUNKS=$(( (ZIP_BYTES + 65535) / 65536 ))
+(
+  : > "$ZIP_DROP"
+  for ((chunk = 0; chunk < ZIP_CHUNKS; chunk++)); do
+    dd if="$ZIP_PKG" bs=65536 skip="$chunk" count=1 status=none >> "$ZIP_DROP"
+    sleep 0.05
+  done
+) &
+COPY_PID=$!
+while [ ! -e "$ZIP_DROP" ]; do sleep 0.01; done
 run_sbx uninstall local.imager.zipapp
-run_sbx scan --wait | grep -q "Imported 1"
-run_sbx scan --wait | grep -q "Imported 0"
+run_sbx scan --wait | grep -q "Installed or updated 1"
+wait "$COPY_PID"
+run_sbx scan --wait | grep -q "Installed or updated 0"
 
 echo "[verify-imager] watch-status (inactive in sandbox)"
 if WATCH_OUT="$(run_sbx watch-status 2>&1)"; then

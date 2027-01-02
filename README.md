@@ -10,10 +10,10 @@ Install **`.AppImage`**, **`.deb`**, **`.tar.gz`/`.tgz`**, **`.tar.xz`/`.txz`**,
 - **Real Linux formats** — extracts `.AppImage` (`--appimage-extract` with `7z` fallback), `.deb` (`ar` + `tar`), `.tar.*`, and `.zip` (`7z` / `unzip`).
 - **Automatic `PATH` + launcher integration** — installs into `~/Applications/<Name>/`, symlinks `~/.local/bin/<cmd>`, copies the real extracted icon into `~/.local/share/icons/hicolor/`, and writes `~/.local/share/applications/<id>.desktop` so **Vicinae**, rofi, GNOME, and KDE pick it up immediately.
 - **Native GUI App Manager** — running `imager` with no arguments opens the GUI directly with live SVG/PNG/JPEG icon rendering, search, **+ Add App…** (via `zenity` or `kdialog`), **Scan** `~/Applications/`, **Rename**, **Update Cmd**, **Change Icon…**, **Remove Icon**, detached **Launch App**, **Open Folder**, and **Uninstall**.
-- **Safe defaults** — validates app/command/category names, rejects traversal, installs new icons before deleting old ones, checks symlink targets before removal, and keeps `scan` idempotent so custom names/icons are never overwritten.
+- **Safe defaults** — validates app/command/category names, rejects traversal, installs new icons before deleting old ones, checks symlink targets before removal, and keeps `scan` idempotent while preserving custom names, commands, and icons during updates.
 - **Optional CLI** — script every action (`add`, `scan`, `list`, `rename`, `set-cmd`, `set-icon`, `remove-icon`, `uninstall`, `register-self`).
 
-> **Note on OS drag-and-drop:** Blood `0.0.30`'s Linux event enum stops at `EV_KEY_UP` (`CAP_FILE_DROP` is not yet emitted as a host event), so use **`+ Add App…`**, enable **`Auto-Watch`** (`imager enable-watch` — a zero-idle `systemd --user` `.path` unit that automatically installs anything dropped into `~/Applications/`), or run **`register-self`** to enable right-click **Open With → Imager**.
+> **Note on OS drag-and-drop:** Blood `0.0.30`'s Linux event enum stops at `EV_KEY_UP` (`CAP_FILE_DROP` is not yet emitted as a host event), so use **`+ Add App…`**, enable **`Auto-Watch`** (`imager enable-watch` — a zero-idle `systemd --user` `.path` unit that installs new apps and updates an installed app when its package is dropped into `~/Applications/`), or run **`register-self`** to enable right-click **Open With → Imager**.
 
 ## Quick Start
 
@@ -43,8 +43,8 @@ export BLOOD_CC="$HOME/.local/wgpu-native/bin/wgpu-clang" # when using ~/.local/
 | `imager` / `imager gui` | Open the native GUI App Manager |
 | `imager <FILE>` | Install a supported file and open the GUI |
 | `add <FILE> [--overwrite]` | Install into `~/Applications`, `~/.local/bin`, and launcher |
-| `scan [--wait] [--notify]` | Import new supported packages placed in `~/Applications` (idempotent; `--wait` waits for growing copies, `--notify` sends desktop notification) |
-| `enable-watch` | Enable zero-idle `systemd --user` `.path` auto-install for `~/Applications` |
+| `scan [--wait] [--notify]` | Install new apps or update matching installed apps from supported packages in `~/Applications` (idempotent; `--wait` waits for growing copies, `--notify` sends desktop notification) |
+| `enable-watch` | Enable zero-idle `systemd --user` `.path` auto-install/update for `~/Applications` |
 | `disable-watch` | Disable and remove `imager-watch.path` and `imager-watch.service` |
 | `watch-status` | Show whether realtime auto-watch is active |
 | `list [--json]` | List installed apps with command name, format, and size |

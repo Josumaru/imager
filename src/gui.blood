@@ -890,7 +890,7 @@ fn handle_msg(mut s: ManagerState, move msg: Msg, mut cmds: ui.Cmds<Msg>)
                 }
             }
             reload_apps(mut s, rec.id)
-            set_ok(mut s, "Replaced ${rec.name} • PATH cmd: ${rec.cmd_name}")
+            set_ok(mut s, "Updated ${rec.name} • PATH cmd: ${rec.cmd_name}")
         }
         .ScanFolder => {
             let count = scan_applications_folder(s.paths) catch {
@@ -901,7 +901,7 @@ fn handle_msg(mut s: ManagerState, move msg: Msg, mut cmds: ui.Cmds<Msg>)
             }
             let prev_id = s.selected_id.clone()
             reload_apps(mut s, prev_id)
-            set_ok(mut s, "Scanned ~/Applications — imported $count new app(s)")
+            set_ok(mut s, "Scanned ~/Applications — installed or updated $count app(s)")
         }
         .RenameApp => {
             if s.selected_id.is_empty() {

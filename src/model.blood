@@ -86,6 +86,14 @@ pub fn error_message(e: AppError) -> str {
 }
 
 @derive(std.Json)
+pub struct SourceFingerprint {
+    pub name: str
+    pub size_bytes: u64
+    pub modified_ns: u64
+    pub inode: u64
+}
+
+@derive(std.Json)
 pub struct AppRecord {
     pub id: str
     pub name: str
@@ -95,6 +103,12 @@ pub struct AppRecord {
     pub categories: str = "Utility;"
     pub source_kind: str = "unknown"
     pub source_name: str = ""
+    pub source_app_name: str = ""
+    pub source_cmd_name: str = ""
+    pub source_size_bytes: u64 = 0
+    pub source_modified_ns: u64 = 0
+    pub source_inode: u64 = 0
+    pub superseded_sources: Vec<SourceFingerprint> = []
     pub size_bytes: u64 = 0
     pub install_dir: str
     pub exec_path: str
@@ -102,6 +116,9 @@ pub struct AppRecord {
     pub desktop_file: str = ""
     pub icon_file: str = ""
     pub installed_at: u64 = 0
+    pub custom_name: bool = false
+    pub custom_cmd: bool = false
+    pub custom_icon: bool = false
 }
 
 pub const SUPPORTED_MIME_TYPES: str = "application/x-iso9660-appimage;application/vnd.debian.binary-package;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;application/x-bzip-compressed-tar;application/zip;"

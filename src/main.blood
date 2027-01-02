@@ -137,7 +137,7 @@ fn run_cli(args: [str]) -> u8
             let notify = has_flag(rest, "--notify")
             let n = scan_applications_folder_opts(paths, wait_stable, notify)?
             let icon = if n > 0 { c_lime_bold(uc, "✓") } else { c_dim(uc, "·") }
-            std.sys.Stdio.write_out("$icon Imported $n app(s) from ${c_blue(uc, paths.apps_dir)}\n")?
+            std.sys.Stdio.write_out("$icon Installed or updated $n app(s) from ${c_blue(uc, paths.apps_dir)}\n")?
             0
         }
         "enable-watch" => {
